@@ -1,4 +1,5 @@
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
@@ -8,7 +9,11 @@ local State = {
     ActiveTab = "HOME",
     Minimized = false,
     Accent = Color3.fromRGB(0, 210, 255),
+    BoxEsp = false,
 }
+
+local BoxEspObjects = {}
+local EspConnection = nil
 
 local function get_parent_container()
     if type(gethui) == "function" then
@@ -76,6 +81,130 @@ local function make_draggable(handle, frame)
             dragging = false
         end
     end)
+end
+
+local function clear_box_for(plr)
+    local box = BoxEspObjects[plr]
+    if box then
+        pcall(function()
+            box:Destroy()
+        end)
+        BoxEspObjects[plr] = nil
+    end
+end
+
+local function clear_all_box_esp()
+    for plr in pairs(BoxEspObjects) do
+        clear_box_for(plr)
+    end
+end
+
+local function update_box_esp()
+    if not State.BoxEsp then
+        clear_all_box_esp()
+        return
+    end
+
+    local container = (type(gethui) == "function" and pcall(gethui)) and gethui() or game:GetService("CoreGui")
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LocalPlayer then
+            clear_box_for(plr)
+        else
+            local char = plr.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+
+            if not char or not root then
+                clear_box_for(plr)
+            else
+                local box = BoxEspObjects[plr]
+                if not box or not box.Parent then
+                    box = Instance.new("BoxHandleAdornment")
+                    box.Name = "ModBoxEsp_" .. plr.Name
+                    box.Size = Vector3.new(4, 6, 3)
+                    box.Color3 = State.Accent
+                    box.Transparency = 0.55
+                    box.AlwaysOnTop = true
+                    box.ZIndex = 10
+                    box.Adornee = root
+                    box.Parent = container
+                    BoxEspObjects[plr] = box
+                else
+                    box.Adornee = root
+                    box.Color3 = State.Accent
+                end
+            end
+        end
+    end
+end
+
+local function set_box_esp(enabled)
+    State.BoxEsp = enabled
+    if enabled then
+        update_box_esp()
+        if not EspConnection then
+            local lastTick = 0
+            EspConnection = RunService.RenderStepped:Connect(function()
+                if not State.BoxEsp then return end
+                local now = os.clock()
+                if now - lastTick >= 0.1 then
+                    lastTick = now
+                    update_box_esp()
+                end
+            end)
+        end
+    else
+        if EspConnection then
+            EspConnection:Disconnect()
+            EspConnection = nil
+        end
+        clear_all_box_esp()
+    end
+end
+
+local function create_toggle_row(parent, labelText, initialState, onChanged)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 44)
+    row.BackgroundColor3 = Color3.fromRGB(24, 29, 40)
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -74, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(240, 244, 252)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 52, 0, 26)
+    btn.Position = UDim2.new(1, -62, 0.5, -13)
+    btn.BackgroundColor3 = initialState and State.Accent or Color3.fromRGB(52, 60, 80)
+    btn.Text = initialState and "ON" or "OFF"
+    btn.TextColor3 = initialState and Color3.fromRGB(10, 12, 18) or Color3.fromRGB(220, 226, 238)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.BorderSizePixel = 0
+    btn.Parent = row
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+    local active = initialState
+    btn.MouseButton1Click:Connect(function()
+        active = not active
+        btn.Text = active and "ON" or "OFF"
+        btn.BackgroundColor3 = active and State.Accent or Color3.fromRGB(52, 60, 80)
+        btn.TextColor3 = active and Color3.fromRGB(10, 12, 18) or Color3.fromRGB(220, 226, 238)
+        if onChanged then
+            onChanged(active)
+        end
+    end)
+
+    return row
 end
 
 local function mount_menu()
@@ -213,6 +342,11 @@ local function mount_menu()
         page.Visible = (name == State.ActiveTab)
         page.Parent = body
 
+        local pageLayout = Instance.new("UIListLayout")
+        pageLayout.Padding = UDim.new(0, 8)
+        pageLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        pageLayout.Parent = page
+
         local pPad = Instance.new("UIPadding")
         pPad.PaddingTop = UDim.new(0, 12)
         pPad.PaddingLeft = UDim.new(0, 12)
@@ -249,12 +383,21 @@ local function mount_menu()
         buttons[name] = btn
     end
 
+    create_toggle_row(pages.VISUALS, "Box ESP (кубики сквозь стены)", State.BoxEsp, function(enabled)
+        set_box_esp(enabled)
+    end)
+
+    Players.PlayerRemoving:Connect(function(plr)
+        clear_box_for(plr)
+    end)
+
     minBtn.MouseButton1Click:Connect(function()
         State.Minimized = not State.Minimized
         tween(main, { Size = State.Minimized and UDim2.new(0, 500, 0, 42) or UDim2.new(0, 500, 0, 310) }, 0.16)
     end)
 
     closeBtn.MouseButton1Click:Connect(function()
+        set_box_esp(false)
         screenGui:Destroy()
     end)
 
