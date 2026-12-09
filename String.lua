@@ -28,6 +28,7 @@ local EspConnection = nil
 local PlayerConnection = nil
 local RagdollConnection = nil
 local LastReleaseTick = 0
+local SavedMotors = {}
 
 local R15_BONES = {
     { "Head", "UpperTorso" },
@@ -158,12 +159,29 @@ local function release_grab_and_ragdoll()
     if not char or not hum then return end
 
     pcall(function()
+        for _, m in ipairs(char:GetDescendants()) do
+            if m:IsA("Motor6D") and m.Part0 and m.Part1 then
+                SavedMotors[m] = {
+                    Part0 = m.Part0,
+                    Part1 = m.Part1,
+                    C0 = m.C0,
+                    C1 = m.C1,
+                    Parent = m.Parent,
+                    Name = m.Name,
+                }
+            end
+        end
+    end)
+
+    local inRagdoll = false
+    pcall(function()
         local state = hum:GetState()
         if state == Enum.HumanoidStateType.Ragdoll
             or state == Enum.HumanoidStateType.FallingDown
             or state == Enum.HumanoidStateType.Physics
             or state == Enum.HumanoidStateType.Seated
             or hum.PlatformStand then
+            inRagdoll = true
             hum.PlatformStand = false
             hum.Sit = false
             hum:ChangeState(Enum.HumanoidStateType.GettingUp)
@@ -171,24 +189,37 @@ local function release_grab_and_ragdoll()
     end)
 
     for _, desc in ipairs(char:GetDescendants()) do
-        if desc:IsA("Weld") or desc:IsA("WeldConstraint") or desc:IsA("Motor6D")
+        if desc:IsA("BallSocketConstraint") or desc:IsA("HingeConstraint")
             or desc:IsA("RopeConstraint") or desc:IsA("RodConstraint")
             or desc:IsA("SpringConstraint") or desc:IsA("AlignPosition")
             or desc:IsA("AlignOrientation") or desc:IsA("BodyVelocity")
-            or desc:IsA("BodyPosition") or desc:IsA("LinearVelocity")
-            or desc:IsA("VectorForce") then
-            local nameLow = string.lower(desc.Name)
-            local part0 = desc:IsA("JointInstance") and desc.Part0 or nil
-            local part1 = desc:IsA("JointInstance") and desc.Part1 or nil
-            local foreignPart = (part0 and not part0:IsDescendantOf(char)) or (part1 and not part1:IsDescendantOf(char))
-            if foreignPart
-                or string.find(nameLow, "grab", 1, true)
-                or string.find(nameLow, "hold", 1, true)
-                or string.find(nameLow, "carry", 1, true)
-                or string.find(nameLow, "ragdoll", 1, true)
-                or string.find(nameLow, "stun", 1, true)
-                or string.find(nameLow, "rope", 1, true) then
-                if not desc:IsA("Motor6D") or foreignPart then
+            or desc:IsA("BodyPosition") or desc:IsA("BodyGyro")
+            or desc:IsA("LinearVelocity") or desc:IsA("AngularVelocity")
+            or desc:IsA("VectorForce") or desc:IsA("NoCollisionConstraint") then
+            local isLimbRagdollSocket = desc:IsA("BallSocketConstraint")
+                and desc.Parent
+                and (desc.Parent.Name == "Left Arm" or desc.Parent.Name == "Right Arm"
+                    or desc.Parent.Name == "Left Leg" or desc.Parent.Name == "Right Leg"
+                    or desc.Parent.Name == "Head" or desc.Parent.Name == "Torso"
+                    or desc.Parent.Name == "UpperTorso" or desc.Parent.Name == "LowerTorso")
+            if inRagdoll or not isLimbRagdollSocket then
+                pcall(function()
+                    desc.Enabled = false
+                    desc:Destroy()
+                end)
+            end
+        elseif desc:IsA("Weld") or desc:IsA("WeldConstraint") then
+            if desc.Name ~= "AccessoryWeld" then
+                local p0 = desc:IsA("JointInstance") and desc.Part0 or nil
+                local p1 = desc:IsA("JointInstance") and desc.Part1 or nil
+                local foreignPart = (p0 and not p0:IsDescendantOf(char)) or (p1 and not p1:IsDescendantOf(char))
+                local nameLow = string.lower(desc.Name)
+                if foreignPart
+                    or string.find(nameLow, "grab", 1, true)
+                    or string.find(nameLow, "hold", 1, true)
+                    or string.find(nameLow, "carry", 1, true)
+                    or string.find(nameLow, "ragdoll", 1, true)
+                    or string.find(nameLow, "stun", 1, true) then
                     pcall(function()
                         desc:Destroy()
                     end)
@@ -197,18 +228,40 @@ local function release_grab_and_ragdoll()
         elseif desc:IsA("BasePart") then
             pcall(function()
                 desc.AssemblyAngularVelocity = Vector3.zero
+                if inRagdoll and desc.Name ~= "HumanoidRootPart" then
+                    desc.Massless = false
+                end
             end)
+        end
+    end
+
+    if inRagdoll then
+        for m, info in pairs(SavedMotors) do
+            if info.Part0 and info.Part1 and info.Part0.Parent and info.Part1.Parent then
+                if not m or not m.Parent or m.Part0 ~= info.Part0 or m.Part1 ~= info.Part1 then
+                    pcall(function()
+                        local restored = Instance.new("Motor6D")
+                        restored.Name = info.Name
+                        restored.Part0 = info.Part0
+                        restored.Part1 = info.Part1
+                        restored.C0 = info.C0
+                        restored.C1 = info.C1
+                        restored.Parent = (info.Parent and info.Parent.Parent) and info.Parent or info.Part0
+                        SavedMotors[restored] = info
+                    end)
+                end
+            end
         end
     end
 
     if root then
         local now = os.clock()
-        if now - LastReleaseTick >= 0.35 then
+        if now - LastReleaseTick >= 0.3 then
             local vel = root.AssemblyLinearVelocity
-            if vel.Magnitude > 95 then
+            if vel.Magnitude > 85 or inRagdoll then
                 LastReleaseTick = now
                 pcall(function()
-                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyLinearVelocity = Vector3.new(0, math.max(0, vel.Y), 0)
                     root.AssemblyAngularVelocity = Vector3.zero
                 end)
             end
