@@ -261,7 +261,6 @@ local function create_line_frame(parent, color)
     f.Parent = parent
     return f
 end
-
 local function get_or_create_esp_entry(plr)
     if EspEntries[plr] then
         return EspEntries[plr]
@@ -346,6 +345,7 @@ local function is_valid_character(char)
     local head = char:FindFirstChild("Head")
     return root ~= nil and head ~= nil
 end
+
 local function update_esp()
     if not State.BoxEsp and not State.SkeletonEsp then
         for _, entry in pairs(EspEntries) do
@@ -537,7 +537,6 @@ local function create_toggle_row(parent, labelText, initialState, onChanged)
 
     return row
 end
-
 local function create_slider_row(parent, labelText, minVal, maxVal, initialVal, onChanged)
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 54)
