@@ -21,6 +21,31 @@ local EspGui = nil
 local EspEntries = {}
 local EspConnection = nil
 
+local R15_BONES = {
+    { "Head", "UpperTorso" },
+    { "UpperTorso", "LowerTorso" },
+    { "UpperTorso", "LeftUpperArm" },
+    { "LeftUpperArm", "LeftLowerArm" },
+    { "LeftLowerArm", "LeftHand" },
+    { "UpperTorso", "RightUpperArm" },
+    { "RightUpperArm", "RightLowerArm" },
+    { "RightLowerArm", "RightHand" },
+    { "LowerTorso", "LeftUpperLeg" },
+    { "LeftUpperLeg", "LeftLowerLeg" },
+    { "LeftLowerLeg", "LeftFoot" },
+    { "LowerTorso", "RightUpperLeg" },
+    { "RightUpperLeg", "RightLowerLeg" },
+    { "RightLowerLeg", "RightFoot" },
+}
+
+local R6_BONES = {
+    { "Head", "Torso" },
+    { "Torso", "Left Arm" },
+    { "Torso", "Right Arm" },
+    { "Torso", "Left Leg" },
+    { "Torso", "Right Leg" },
+}
+
 local function get_parent_container()
     if type(gethui) == "function" then
         local ok, hui = pcall(gethui)
@@ -89,75 +114,6 @@ local function make_draggable(handle, frame)
     end)
 end
 
-local function create_toggle_row(parent, labelText, initialState, onChanged)
-    local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 44)
-    row.BackgroundColor3 = Color3.fromRGB(24, 29, 40)
-    row.BorderSizePixel = 0
-    row.Parent = parent
-    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -74, 1, 0)
-    lbl.Position = UDim2.new(0, 12, 0, 0)
-    lbl.BackgroundTransparency = 1
-    lbl.Text = labelText
-    lbl.TextColor3 = Color3.fromRGB(240, 244, 252)
-    lbl.Font = Enum.Font.GothamBold
-    lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Parent = row
-
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 52, 0, 26)
-    btn.Position = UDim2.new(1, -62, 0.5, -13)
-    btn.BackgroundColor3 = initialState and State.Accent or Color3.fromRGB(52, 60, 80)
-    btn.Text = initialState and "ON" or "OFF"
-    btn.TextColor3 = initialState and Color3.fromRGB(10, 12, 18) or Color3.fromRGB(220, 226, 238)
-    btn.Font = Enum.Font.GothamBold
-    btn.TextSize = 11
-    btn.BorderSizePixel = 0
-    btn.Parent = row
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-
-    local active = initialState
-    btn.MouseButton1Click:Connect(function()
-        active = not active
-        btn.Text = active and "ON" or "OFF"
-        btn.BackgroundColor3 = active and State.Accent or Color3.fromRGB(52, 60, 80)
-        btn.TextColor3 = active and Color3.fromRGB(10, 12, 18) or Color3.fromRGB(220, 226, 238)
-        if onChanged then
-            onChanged(active)
-        end
-    end)
-
-    return row
-end
-local R15_BONES = {
-    { "Head", "UpperTorso" },
-    { "UpperTorso", "LowerTorso" },
-    { "UpperTorso", "LeftUpperArm" },
-    { "LeftUpperArm", "LeftLowerArm" },
-    { "LeftLowerArm", "LeftHand" },
-    { "UpperTorso", "RightUpperArm" },
-    { "RightUpperArm", "RightLowerArm" },
-    { "RightLowerArm", "RightHand" },
-    { "LowerTorso", "LeftUpperLeg" },
-    { "LeftUpperLeg", "LeftLowerLeg" },
-    { "LeftLowerLeg", "LeftFoot" },
-    { "LowerTorso", "RightUpperLeg" },
-    { "RightUpperLeg", "RightLowerLeg" },
-    { "RightLowerLeg", "RightFoot" },
-}
-
-local R6_BONES = {
-    { "Head", "Torso" },
-    { "Torso", "Left Arm" },
-    { "Torso", "Right Arm" },
-    { "Torso", "Left Leg" },
-    { "Torso", "Right Leg" },
-}
-
 local function ensure_esp_gui()
     if EspGui and EspGui.Parent then
         return EspGui
@@ -183,7 +139,7 @@ local function set_line_points(lineFrame, p1, p2, thickness)
     local dx = p2.X - p1.X
     local dy = p2.Y - p1.Y
     local len = math.sqrt(dx * dx + dy * dy)
-    if len < 1 then
+    if len < 2 or len > 900 then
         lineFrame.Visible = false
         return
     end
@@ -275,21 +231,19 @@ local function remove_esp_entry(plr)
     end
 end
 
-local function clear_all_esp()
-    for plr in pairs(EspEntries) do
-        remove_esp_entry(plr)
-    end
-    if EspGui then
-        pcall(function() EspGui:Destroy() end)
-        EspGui = nil
-    end
-end
-
 local function world_to_screen(camera, worldPos)
-    local v3, onScreen = camera:WorldToViewportPoint(worldPos)
-    return Vector2.new(v3.X, v3.Y), v3.Z > 0, onScreen
+    local v3 = camera:WorldToViewportPoint(worldPos)
+    return Vector2.new(v3.X, v3.Y), v3.Z
 end
 
+local function is_valid_character(char)
+    if not char or not char.Parent then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then return false end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    local head = char:FindFirstChild("Head")
+    return root ~= nil and head ~= nil
+end
 local function update_esp()
     if not State.BoxEsp and not State.SkeletonEsp then
         for _, entry in pairs(EspEntries) do
@@ -309,97 +263,85 @@ local function update_esp()
         else
             local entry = get_or_create_esp_entry(plr)
             local char = plr.Character
-            local root = char and char:FindFirstChild("HumanoidRootPart")
-            local head = char and char:FindFirstChild("Head")
 
-            if not entry or not char or not root or not head then
+            if not entry or not is_valid_character(char) then
                 hide_esp_entry(entry)
             else
-                if State.BoxEsp then
-                    local cf, size = char:GetBoundingBox()
-                    local halfX = size.X * 0.52
-                    local halfY = size.Y * 0.54
-                    local halfZ = size.Z * 0.52
+                local root = char:FindFirstChild("HumanoidRootPart")
+                local head = char:FindFirstChild("Head")
+                local _, rootDepth = world_to_screen(camera, root.Position)
 
-                    local corners = {
-                        cf * Vector3.new(-halfX, -halfY, -halfZ),
-                        cf * Vector3.new(halfX, -halfY, -halfZ),
-                        cf * Vector3.new(-halfX, halfY, -halfZ),
-                        cf * Vector3.new(halfX, halfY, -halfZ),
-                        cf * Vector3.new(-halfX, -halfY, halfZ),
-                        cf * Vector3.new(halfX, -halfY, halfZ),
-                        cf * Vector3.new(-halfX, halfY, halfZ),
-                        cf * Vector3.new(halfX, halfY, halfZ),
-                    }
+                if rootDepth <= 1.5 then
+                    hide_esp_entry(entry)
+                else
+                    if State.BoxEsp then
+                        local topWorld = head.Position + Vector3.new(0, head.Size.Y * 0.75 + 0.25, 0)
+                        local bottomWorld = root.Position - Vector3.new(0, 3.1, 0)
 
-                    local minX, minY = math.huge, math.huge
-                    local maxX, maxY = -math.huge, -math.huge
-                    local anyInFront = false
+                        local top2D, topZ = world_to_screen(camera, topWorld)
+                        local bot2D, botZ = world_to_screen(camera, bottomWorld)
 
-                    for _, cPos in ipairs(corners) do
-                        local p2, inFront = world_to_screen(camera, cPos)
-                        if inFront then
-                            anyInFront = true
+                        if topZ > 1.0 and botZ > 1.0 then
+                            local h = math.abs(bot2D.Y - top2D.Y)
+                            local w = math.clamp(h * 0.58, 10, 650)
+                            if h >= 10 and h <= 1100 then
+                                local centerX = (top2D.X + bot2D.X) * 0.5
+                                local minY = math.min(top2D.Y, bot2D.Y)
+                                entry.BoxFrame.Position = UDim2.new(0, centerX - w * 0.5, 0, minY)
+                                entry.BoxFrame.Size = UDim2.new(0, w, 0, h)
+                                entry.BoxFrame.Visible = true
+                            else
+                                entry.BoxFrame.Visible = false
+                            end
+                        else
+                            entry.BoxFrame.Visible = false
                         end
-                        if p2.X < minX then minX = p2.X end
-                        if p2.Y < minY then minY = p2.Y end
-                        if p2.X > maxX then maxX = p2.X end
-                        if p2.Y > maxY then maxY = p2.Y end
-                    end
-
-                    local w = maxX - minX
-                    local h = maxY - minY
-                    if anyInFront and w > 4 and h > 4 and w < 3000 and h < 3000 then
-                        entry.BoxFrame.Position = UDim2.new(0, minX, 0, minY)
-                        entry.BoxFrame.Size = UDim2.new(0, w, 0, h)
-                        entry.BoxFrame.Visible = true
                     else
                         entry.BoxFrame.Visible = false
                     end
-                else
-                    entry.BoxFrame.Visible = false
-                end
 
-                if State.SkeletonEsp then
-                    local headScreen, headFront = world_to_screen(camera, head.Position)
-                    local topHeadScreen, topHeadFront = world_to_screen(camera, head.Position + Vector3.new(0, head.Size.Y * 0.65, 0))
-                    if headFront and topHeadFront then
-                        local radius = math.clamp(math.abs(headScreen.Y - topHeadScreen.Y) * 1.15, 10, 70)
-                        entry.HeadCircle.Position = UDim2.new(0, headScreen.X, 0, headScreen.Y)
-                        entry.HeadCircle.Size = UDim2.new(0, radius * 2, 0, radius * 2)
-                        entry.HeadCircle.Visible = true
-                    else
-                        entry.HeadCircle.Visible = false
-                    end
+                    if State.SkeletonEsp then
+                        local head2D, headZ = world_to_screen(camera, head.Position)
+                        local headTop2D, headTopZ = world_to_screen(camera, head.Position + Vector3.new(0, head.Size.Y * 0.65, 0))
 
-                    local bones = char:FindFirstChild("UpperTorso") and R15_BONES or R6_BONES
-                    local lineIdx = 1
-                    for _, pair in ipairs(bones) do
-                        local pA = char:FindFirstChild(pair[1])
-                        local pB = char:FindFirstChild(pair[2])
-                        local ln = entry.BoneLines[lineIdx]
-                        if ln then
-                            if pA and pB and pA:IsA("BasePart") and pB:IsA("BasePart") then
-                                local sA, fA = world_to_screen(camera, pA.Position)
-                                local sB, fB = world_to_screen(camera, pB.Position)
-                                if fA and fB then
-                                    set_line_points(ln, sA, sB, 2)
+                        if headZ > 1.0 and headTopZ > 1.0 then
+                            local radius = math.clamp(math.abs(head2D.Y - headTop2D.Y) * 1.15, 6, 42)
+                            entry.HeadCircle.Position = UDim2.new(0, head2D.X, 0, head2D.Y)
+                            entry.HeadCircle.Size = UDim2.new(0, radius * 2, 0, radius * 2)
+                            entry.HeadCircle.Visible = true
+                        else
+                            entry.HeadCircle.Visible = false
+                        end
+
+                        local bones = char:FindFirstChild("UpperTorso") and R15_BONES or R6_BONES
+                        local lineIdx = 1
+                        for _, pair in ipairs(bones) do
+                            local pA = char:FindFirstChild(pair[1])
+                            local pB = char:FindFirstChild(pair[2])
+                            local ln = entry.BoneLines[lineIdx]
+                            if ln then
+                                if pA and pB and pA:IsA("BasePart") and pB:IsA("BasePart") then
+                                    local sA, zA = world_to_screen(camera, pA.Position)
+                                    local sB, zB = world_to_screen(camera, pB.Position)
+                                    if zA > 1.0 and zB > 1.0 then
+                                        set_line_points(ln, sA, sB, 2)
+                                    else
+                                        ln.Visible = false
+                                    end
                                 else
                                     ln.Visible = false
                                 end
-                            else
-                                ln.Visible = false
                             end
+                            lineIdx += 1
                         end
-                        lineIdx += 1
-                    end
-                    for i = lineIdx, #entry.BoneLines do
-                        entry.BoneLines[i].Visible = false
-                    end
-                else
-                    entry.HeadCircle.Visible = false
-                    for _, ln in ipairs(entry.BoneLines) do
-                        ln.Visible = false
+                        for i = lineIdx, #entry.BoneLines do
+                            entry.BoneLines[i].Visible = false
+                        end
+                    else
+                        entry.HeadCircle.Visible = false
+                        for _, ln in ipairs(entry.BoneLines) do
+                            ln.Visible = false
+                        end
                     end
                 end
             end
@@ -423,6 +365,51 @@ local function refresh_esp_loop()
             hide_esp_entry(entry)
         end
     end
+end
+
+local function create_toggle_row(parent, labelText, initialState, onChanged)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 44)
+    row.BackgroundColor3 = Color3.fromRGB(24, 29, 40)
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -74, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(240, 244, 252)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 52, 0, 26)
+    btn.Position = UDim2.new(1, -62, 0.5, -13)
+    btn.BackgroundColor3 = initialState and State.Accent or Color3.fromRGB(52, 60, 80)
+    btn.Text = initialState and "ON" or "OFF"
+    btn.TextColor3 = initialState and Color3.fromRGB(10, 12, 18) or Color3.fromRGB(220, 226, 238)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.BorderSizePixel = 0
+    btn.Parent = row
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+    local active = initialState
+    btn.MouseButton1Click:Connect(function()
+        active = not active
+        btn.Text = active and "ON" or "OFF"
+        btn.BackgroundColor3 = active and State.Accent or Color3.fromRGB(52, 60, 80)
+        btn.TextColor3 = active and Color3.fromRGB(10, 12, 18) or Color3.fromRGB(220, 226, 238)
+        if onChanged then
+            onChanged(active)
+        end
+    end)
+
+    return row
 end
 
 local function mount_menu()
@@ -624,7 +611,13 @@ local function mount_menu()
         State.BoxEsp = false
         State.SkeletonEsp = false
         refresh_esp_loop()
-        clear_all_esp()
+        for plr in pairs(EspEntries) do
+            remove_esp_entry(plr)
+        end
+        if EspGui then
+            pcall(function() EspGui:Destroy() end)
+            EspGui = nil
+        end
         screenGui:Destroy()
     end)
 
