@@ -12,6 +12,11 @@ local State = {
     Accent = Color3.fromRGB(0, 210, 255),
     BoxEsp = false,
     SkeletonEsp = false,
+    SpeedHack = false,
+    WalkSpeed = 24,
+    JumpHack = false,
+    JumpPower = 65,
+    AntiRagdollGrab = false,
 }
 
 local BoxColor = Color3.fromRGB(74, 242, 48)
@@ -20,6 +25,9 @@ local SkeletonColor = Color3.fromRGB(235, 38, 38)
 local EspGui = nil
 local EspEntries = {}
 local EspConnection = nil
+local PlayerConnection = nil
+local RagdollConnection = nil
+local LastReleaseTick = 0
 
 local R15_BONES = {
     { "Head", "UpperTorso" },
@@ -112,6 +120,100 @@ local function make_draggable(handle, frame)
             dragging = false
         end
     end)
+end
+
+local function get_local_character()
+    return LocalPlayer and LocalPlayer.Character
+end
+
+local function get_local_humanoid()
+    local char = get_local_character()
+    return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function get_local_root()
+    local char = get_local_character()
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function apply_player_hacks()
+    local hum = get_local_humanoid()
+    if not hum then return end
+
+    pcall(function()
+        if State.SpeedHack then
+            hum.WalkSpeed = State.WalkSpeed
+        end
+        if State.JumpHack then
+            hum.UseJumpPower = true
+            hum.JumpPower = State.JumpPower
+        end
+    end)
+end
+
+local function release_grab_and_ragdoll()
+    local char = get_local_character()
+    local hum = get_local_humanoid()
+    local root = get_local_root()
+    if not char or not hum then return end
+
+    pcall(function()
+        local state = hum:GetState()
+        if state == Enum.HumanoidStateType.Ragdoll
+            or state == Enum.HumanoidStateType.FallingDown
+            or state == Enum.HumanoidStateType.Physics
+            or state == Enum.HumanoidStateType.Seated
+            or hum.PlatformStand then
+            hum.PlatformStand = false
+            hum.Sit = false
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end
+    end)
+
+    for _, desc in ipairs(char:GetDescendants()) do
+        if desc:IsA("Weld") or desc:IsA("WeldConstraint") or desc:IsA("Motor6D")
+            or desc:IsA("RopeConstraint") or desc:IsA("RodConstraint")
+            or desc:IsA("SpringConstraint") or desc:IsA("AlignPosition")
+            or desc:IsA("AlignOrientation") or desc:IsA("BodyVelocity")
+            or desc:IsA("BodyPosition") or desc:IsA("LinearVelocity")
+            or desc:IsA("VectorForce") then
+            local nameLow = string.lower(desc.Name)
+            local part0 = desc:IsA("JointInstance") and desc.Part0 or nil
+            local part1 = desc:IsA("JointInstance") and desc.Part1 or nil
+            local foreignPart = (part0 and not part0:IsDescendantOf(char)) or (part1 and not part1:IsDescendantOf(char))
+            if foreignPart
+                or string.find(nameLow, "grab", 1, true)
+                or string.find(nameLow, "hold", 1, true)
+                or string.find(nameLow, "carry", 1, true)
+                or string.find(nameLow, "ragdoll", 1, true)
+                or string.find(nameLow, "stun", 1, true)
+                or string.find(nameLow, "rope", 1, true) then
+                if not desc:IsA("Motor6D") or foreignPart then
+                    pcall(function()
+                        desc:Destroy()
+                    end)
+                end
+            end
+        elseif desc:IsA("BasePart") then
+            pcall(function()
+                desc.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+    end
+
+    if root then
+        local now = os.clock()
+        if now - LastReleaseTick >= 0.35 then
+            local vel = root.AssemblyLinearVelocity
+            if vel.Magnitude > 95 then
+                LastReleaseTick = now
+                pcall(function()
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                end)
+            end
+        end
+    end
 end
 
 local function ensure_esp_gui()
@@ -367,6 +469,30 @@ local function refresh_esp_loop()
     end
 end
 
+local function refresh_player_loop()
+    if State.SpeedHack or State.JumpHack then
+        if not PlayerConnection then
+            PlayerConnection = RunService.Stepped:Connect(function()
+                apply_player_hacks()
+            end)
+        end
+    elseif PlayerConnection then
+        PlayerConnection:Disconnect()
+        PlayerConnection = nil
+    end
+
+    if State.AntiRagdollGrab then
+        if not RagdollConnection then
+            RagdollConnection = RunService.Heartbeat:Connect(function()
+                release_grab_and_ragdoll()
+            end)
+        end
+    elseif RagdollConnection then
+        RagdollConnection:Disconnect()
+        RagdollConnection = nil
+    end
+end
+
 local function create_toggle_row(parent, labelText, initialState, onChanged)
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 44)
@@ -406,6 +532,75 @@ local function create_toggle_row(parent, labelText, initialState, onChanged)
         btn.TextColor3 = active and Color3.fromRGB(10, 12, 18) or Color3.fromRGB(220, 226, 238)
         if onChanged then
             onChanged(active)
+        end
+    end)
+
+    return row
+end
+
+local function create_slider_row(parent, labelText, minVal, maxVal, initialVal, onChanged)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 54)
+    row.BackgroundColor3 = Color3.fromRGB(24, 29, 40)
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -24, 0, 20)
+    lbl.Position = UDim2.new(0, 12, 0, 6)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText .. ": " .. tostring(initialVal)
+    lbl.TextColor3 = Color3.fromRGB(240, 244, 252)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, -24, 0, 8)
+    bar.Position = UDim2.new(0, 12, 0, 34)
+    bar.BackgroundColor3 = Color3.fromRGB(12, 14, 20)
+    bar.BorderSizePixel = 0
+    bar.Parent = row
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+    local pct = math.clamp((initialVal - minVal) / math.max(1, maxVal - minVal), 0, 1)
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(pct, 0, 1, 0)
+    fill.BackgroundColor3 = State.Accent
+    fill.BorderSizePixel = 0
+    fill.Parent = bar
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local sliding = false
+    local function update_val(posX)
+        local alpha = math.clamp((posX - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X), 0, 1)
+        local val = math.floor(minVal + (maxVal - minVal) * alpha + 0.5)
+        local ratio = (val - minVal) / math.max(1, maxVal - minVal)
+        fill.Size = UDim2.new(ratio, 0, 1, 0)
+        lbl.Text = labelText .. ": " .. tostring(val)
+        if onChanged then
+            onChanged(val)
+        end
+    end
+
+    bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            sliding = true
+            update_val(input.Position.X)
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            update_val(input.Position.X)
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            sliding = false
         end
     end)
 
@@ -588,6 +783,33 @@ local function mount_menu()
         buttons[name] = btn
     end
 
+    create_toggle_row(pages.PLAYER, "Speed Hack", State.SpeedHack, function(enabled)
+        State.SpeedHack = enabled
+        refresh_player_loop()
+        apply_player_hacks()
+    end)
+
+    create_slider_row(pages.PLAYER, "WalkSpeed", 16, 300, State.WalkSpeed, function(val)
+        State.WalkSpeed = val
+        apply_player_hacks()
+    end)
+
+    create_toggle_row(pages.PLAYER, "Jump Hack", State.JumpHack, function(enabled)
+        State.JumpHack = enabled
+        refresh_player_loop()
+        apply_player_hacks()
+    end)
+
+    create_slider_row(pages.PLAYER, "JumpPower", 35, 300, State.JumpPower, function(val)
+        State.JumpPower = val
+        apply_player_hacks()
+    end)
+
+    create_toggle_row(pages.PLAYER, "Anti Grab / Ragdoll", State.AntiRagdollGrab, function(enabled)
+        State.AntiRagdollGrab = enabled
+        refresh_player_loop()
+    end)
+
     create_toggle_row(pages.VISUALS, "Box ESP", State.BoxEsp, function(enabled)
         State.BoxEsp = enabled
         refresh_esp_loop()
@@ -610,7 +832,11 @@ local function mount_menu()
     closeBtn.MouseButton1Click:Connect(function()
         State.BoxEsp = false
         State.SkeletonEsp = false
+        State.SpeedHack = false
+        State.JumpHack = false
+        State.AntiRagdollGrab = false
         refresh_esp_loop()
+        refresh_player_loop()
         for plr in pairs(EspEntries) do
             remove_esp_entry(plr)
         end
