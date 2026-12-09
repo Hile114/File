@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -10,9 +11,14 @@ local State = {
     Minimized = false,
     Accent = Color3.fromRGB(0, 210, 255),
     BoxEsp = false,
+    SkeletonEsp = false,
 }
 
-local BoxEspObjects = {}
+local BoxColor = Color3.fromRGB(74, 242, 48)
+local SkeletonColor = Color3.fromRGB(235, 38, 38)
+
+local EspGui = nil
+local EspEntries = {}
 local EspConnection = nil
 
 local function get_parent_container()
@@ -83,85 +89,6 @@ local function make_draggable(handle, frame)
     end)
 end
 
-local function clear_box_for(plr)
-    local box = BoxEspObjects[plr]
-    if box then
-        pcall(function()
-            box:Destroy()
-        end)
-        BoxEspObjects[plr] = nil
-    end
-end
-
-local function clear_all_box_esp()
-    for plr in pairs(BoxEspObjects) do
-        clear_box_for(plr)
-    end
-end
-
-local function update_box_esp()
-    if not State.BoxEsp then
-        clear_all_box_esp()
-        return
-    end
-
-    local container = (type(gethui) == "function" and pcall(gethui)) and gethui() or game:GetService("CoreGui")
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr == LocalPlayer then
-            clear_box_for(plr)
-        else
-            local char = plr.Character
-            local root = char and char:FindFirstChild("HumanoidRootPart")
-
-            if not char or not root then
-                clear_box_for(plr)
-            else
-                local box = BoxEspObjects[plr]
-                if not box or not box.Parent then
-                    box = Instance.new("BoxHandleAdornment")
-                    box.Name = "ModBoxEsp_" .. plr.Name
-                    box.Size = Vector3.new(4, 6, 3)
-                    box.Color3 = State.Accent
-                    box.Transparency = 0.55
-                    box.AlwaysOnTop = true
-                    box.ZIndex = 10
-                    box.Adornee = root
-                    box.Parent = container
-                    BoxEspObjects[plr] = box
-                else
-                    box.Adornee = root
-                    box.Color3 = State.Accent
-                end
-            end
-        end
-    end
-end
-
-local function set_box_esp(enabled)
-    State.BoxEsp = enabled
-    if enabled then
-        update_box_esp()
-        if not EspConnection then
-            local lastTick = 0
-            EspConnection = RunService.RenderStepped:Connect(function()
-                if not State.BoxEsp then return end
-                local now = os.clock()
-                if now - lastTick >= 0.1 then
-                    lastTick = now
-                    update_box_esp()
-                end
-            end)
-        end
-    else
-        if EspConnection then
-            EspConnection:Disconnect()
-            EspConnection = nil
-        end
-        clear_all_box_esp()
-    end
-end
-
 local function create_toggle_row(parent, labelText, initialState, onChanged)
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 44)
@@ -205,6 +132,297 @@ local function create_toggle_row(parent, labelText, initialState, onChanged)
     end)
 
     return row
+end
+local R15_BONES = {
+    { "Head", "UpperTorso" },
+    { "UpperTorso", "LowerTorso" },
+    { "UpperTorso", "LeftUpperArm" },
+    { "LeftUpperArm", "LeftLowerArm" },
+    { "LeftLowerArm", "LeftHand" },
+    { "UpperTorso", "RightUpperArm" },
+    { "RightUpperArm", "RightLowerArm" },
+    { "RightLowerArm", "RightHand" },
+    { "LowerTorso", "LeftUpperLeg" },
+    { "LeftUpperLeg", "LeftLowerLeg" },
+    { "LeftLowerLeg", "LeftFoot" },
+    { "LowerTorso", "RightUpperLeg" },
+    { "RightUpperLeg", "RightLowerLeg" },
+    { "RightLowerLeg", "RightFoot" },
+}
+
+local R6_BONES = {
+    { "Head", "Torso" },
+    { "Torso", "Left Arm" },
+    { "Torso", "Right Arm" },
+    { "Torso", "Left Leg" },
+    { "Torso", "Right Leg" },
+}
+
+local function ensure_esp_gui()
+    if EspGui and EspGui.Parent then
+        return EspGui
+    end
+    local parent = get_parent_container()
+    if not parent then return nil end
+
+    local old = parent:FindFirstChild("Clean2DEspOverlay")
+    if old then old:Destroy() end
+
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "Clean2DEspOverlay"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 999990
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.Parent = parent
+    EspGui = sg
+    return sg
+end
+
+local function set_line_points(lineFrame, p1, p2, thickness)
+    local dx = p2.X - p1.X
+    local dy = p2.Y - p1.Y
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len < 1 then
+        lineFrame.Visible = false
+        return
+    end
+    local angleDeg = math.deg(math.atan2(dy, dx))
+    lineFrame.Size = UDim2.new(0, len, 0, thickness or 2)
+    lineFrame.Position = UDim2.new(0, (p1.X + p2.X) * 0.5, 0, (p1.Y + p2.Y) * 0.5)
+    lineFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+    lineFrame.Rotation = angleDeg
+    lineFrame.Visible = true
+end
+
+local function create_line_frame(parent, color)
+    local f = Instance.new("Frame")
+    f.BackgroundColor3 = color
+    f.BorderSizePixel = 0
+    f.Visible = false
+    f.Parent = parent
+    return f
+end
+
+local function get_or_create_esp_entry(plr)
+    if EspEntries[plr] then
+        return EspEntries[plr]
+    end
+    local gui = ensure_esp_gui()
+    if not gui then return nil end
+
+    local holder = Instance.new("Frame")
+    holder.Name = "Esp_" .. plr.Name
+    holder.Size = UDim2.new(1, 0, 1, 0)
+    holder.BackgroundTransparency = 1
+    holder.Parent = gui
+
+    local boxFrame = Instance.new("Frame")
+    boxFrame.BackgroundTransparency = 1
+    boxFrame.Visible = false
+    boxFrame.Parent = holder
+
+    local boxStroke = Instance.new("UIStroke")
+    boxStroke.Color = BoxColor
+    boxStroke.Thickness = 2
+    boxStroke.Parent = boxFrame
+
+    local headCircle = Instance.new("Frame")
+    headCircle.BackgroundTransparency = 1
+    headCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+    headCircle.Visible = false
+    headCircle.Parent = holder
+    Instance.new("UICorner", headCircle).CornerRadius = UDim.new(1, 0)
+
+    local headStroke = Instance.new("UIStroke")
+    headStroke.Color = SkeletonColor
+    headStroke.Thickness = 2
+    headStroke.Parent = headCircle
+
+    local boneLines = {}
+    for i = 1, #R15_BONES do
+        boneLines[i] = create_line_frame(holder, SkeletonColor)
+    end
+
+    local entry = {
+        Holder = holder,
+        BoxFrame = boxFrame,
+        HeadCircle = headCircle,
+        BoneLines = boneLines,
+    }
+    EspEntries[plr] = entry
+    return entry
+end
+
+local function hide_esp_entry(entry)
+    if not entry then return end
+    entry.BoxFrame.Visible = false
+    entry.HeadCircle.Visible = false
+    for _, ln in ipairs(entry.BoneLines) do
+        ln.Visible = false
+    end
+end
+
+local function remove_esp_entry(plr)
+    local entry = EspEntries[plr]
+    if entry then
+        pcall(function()
+            if entry.Holder then
+                entry.Holder:Destroy()
+            end
+        end)
+        EspEntries[plr] = nil
+    end
+end
+
+local function clear_all_esp()
+    for plr in pairs(EspEntries) do
+        remove_esp_entry(plr)
+    end
+    if EspGui then
+        pcall(function() EspGui:Destroy() end)
+        EspGui = nil
+    end
+end
+
+local function world_to_screen(camera, worldPos)
+    local v3, onScreen = camera:WorldToViewportPoint(worldPos)
+    return Vector2.new(v3.X, v3.Y), v3.Z > 0, onScreen
+end
+
+local function update_esp()
+    if not State.BoxEsp and not State.SkeletonEsp then
+        for _, entry in pairs(EspEntries) do
+            hide_esp_entry(entry)
+        end
+        return
+    end
+
+    local camera = Workspace.CurrentCamera
+    if not camera then return end
+
+    ensure_esp_gui()
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LocalPlayer then
+            remove_esp_entry(plr)
+        else
+            local entry = get_or_create_esp_entry(plr)
+            local char = plr.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            local head = char and char:FindFirstChild("Head")
+
+            if not entry or not char or not root or not head then
+                hide_esp_entry(entry)
+            else
+                if State.BoxEsp then
+                    local cf, size = char:GetBoundingBox()
+                    local halfX = size.X * 0.52
+                    local halfY = size.Y * 0.54
+                    local halfZ = size.Z * 0.52
+
+                    local corners = {
+                        cf * Vector3.new(-halfX, -halfY, -halfZ),
+                        cf * Vector3.new(halfX, -halfY, -halfZ),
+                        cf * Vector3.new(-halfX, halfY, -halfZ),
+                        cf * Vector3.new(halfX, halfY, -halfZ),
+                        cf * Vector3.new(-halfX, -halfY, halfZ),
+                        cf * Vector3.new(halfX, -halfY, halfZ),
+                        cf * Vector3.new(-halfX, halfY, halfZ),
+                        cf * Vector3.new(halfX, halfY, halfZ),
+                    }
+
+                    local minX, minY = math.huge, math.huge
+                    local maxX, maxY = -math.huge, -math.huge
+                    local anyInFront = false
+
+                    for _, cPos in ipairs(corners) do
+                        local p2, inFront = world_to_screen(camera, cPos)
+                        if inFront then
+                            anyInFront = true
+                        end
+                        if p2.X < minX then minX = p2.X end
+                        if p2.Y < minY then minY = p2.Y end
+                        if p2.X > maxX then maxX = p2.X end
+                        if p2.Y > maxY then maxY = p2.Y end
+                    end
+
+                    local w = maxX - minX
+                    local h = maxY - minY
+                    if anyInFront and w > 4 and h > 4 and w < 3000 and h < 3000 then
+                        entry.BoxFrame.Position = UDim2.new(0, minX, 0, minY)
+                        entry.BoxFrame.Size = UDim2.new(0, w, 0, h)
+                        entry.BoxFrame.Visible = true
+                    else
+                        entry.BoxFrame.Visible = false
+                    end
+                else
+                    entry.BoxFrame.Visible = false
+                end
+
+                if State.SkeletonEsp then
+                    local headScreen, headFront = world_to_screen(camera, head.Position)
+                    local topHeadScreen, topHeadFront = world_to_screen(camera, head.Position + Vector3.new(0, head.Size.Y * 0.65, 0))
+                    if headFront and topHeadFront then
+                        local radius = math.clamp(math.abs(headScreen.Y - topHeadScreen.Y) * 1.15, 10, 70)
+                        entry.HeadCircle.Position = UDim2.new(0, headScreen.X, 0, headScreen.Y)
+                        entry.HeadCircle.Size = UDim2.new(0, radius * 2, 0, radius * 2)
+                        entry.HeadCircle.Visible = true
+                    else
+                        entry.HeadCircle.Visible = false
+                    end
+
+                    local bones = char:FindFirstChild("UpperTorso") and R15_BONES or R6_BONES
+                    local lineIdx = 1
+                    for _, pair in ipairs(bones) do
+                        local pA = char:FindFirstChild(pair[1])
+                        local pB = char:FindFirstChild(pair[2])
+                        local ln = entry.BoneLines[lineIdx]
+                        if ln then
+                            if pA and pB and pA:IsA("BasePart") and pB:IsA("BasePart") then
+                                local sA, fA = world_to_screen(camera, pA.Position)
+                                local sB, fB = world_to_screen(camera, pB.Position)
+                                if fA and fB then
+                                    set_line_points(ln, sA, sB, 2)
+                                else
+                                    ln.Visible = false
+                                end
+                            else
+                                ln.Visible = false
+                            end
+                        end
+                        lineIdx += 1
+                    end
+                    for i = lineIdx, #entry.BoneLines do
+                        entry.BoneLines[i].Visible = false
+                    end
+                else
+                    entry.HeadCircle.Visible = false
+                    for _, ln in ipairs(entry.BoneLines) do
+                        ln.Visible = false
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function refresh_esp_loop()
+    if State.BoxEsp or State.SkeletonEsp then
+        if not EspConnection then
+            EspConnection = RunService.RenderStepped:Connect(function()
+                update_esp()
+            end)
+        end
+    else
+        if EspConnection then
+            EspConnection:Disconnect()
+            EspConnection = nil
+        end
+        for _, entry in pairs(EspEntries) do
+            hide_esp_entry(entry)
+        end
+    end
 end
 
 local function mount_menu()
@@ -383,12 +601,18 @@ local function mount_menu()
         buttons[name] = btn
     end
 
-    create_toggle_row(pages.VISUALS, "Box ESP (кубики сквозь стены)", State.BoxEsp, function(enabled)
-        set_box_esp(enabled)
+    create_toggle_row(pages.VISUALS, "Box ESP", State.BoxEsp, function(enabled)
+        State.BoxEsp = enabled
+        refresh_esp_loop()
+    end)
+
+    create_toggle_row(pages.VISUALS, "Skeleton ESP", State.SkeletonEsp, function(enabled)
+        State.SkeletonEsp = enabled
+        refresh_esp_loop()
     end)
 
     Players.PlayerRemoving:Connect(function(plr)
-        clear_box_for(plr)
+        remove_esp_entry(plr)
     end)
 
     minBtn.MouseButton1Click:Connect(function()
@@ -397,7 +621,10 @@ local function mount_menu()
     end)
 
     closeBtn.MouseButton1Click:Connect(function()
-        set_box_esp(false)
+        State.BoxEsp = false
+        State.SkeletonEsp = false
+        refresh_esp_loop()
+        clear_all_esp()
         screenGui:Destroy()
     end)
 
