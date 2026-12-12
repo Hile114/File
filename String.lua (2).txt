@@ -40,6 +40,7 @@ local EspState = {
     RenderConn = nil,
     Drawings = {},
     FallbackBoxes = {},
+    LastKnownPos = {},
 }
 
 local MenuState = {
@@ -72,14 +73,7 @@ local function clear_visual_objects()
         if fb.gui then pcall(function() fb.gui:Destroy() end) end
     end
     EspState.FallbackBoxes = {}
-end
-
-local function cleanup_esp_storage()
-    if EspState.RenderConn then
-        EspState.RenderConn:Disconnect()
-        EspState.RenderConn = nil
-    end
-    clear_visual_objects()
+    EspState.LastKnownPos = {}
 end
 
 local function normalize_team_value(val)
@@ -140,29 +134,33 @@ local function is_enemy_player(plr)
     return false
 end
 
-local function get_character_model(plr)
-    if not plr then return nil end
-
-    local charsFolder = Workspace:FindFirstChild("Characters")
-    if charsFolder then
-        local byName = charsFolder:FindFirstChild(plr.Name)
-        if byName and byName:IsA("Model") then
-            return byName
-        end
-        for _, child in ipairs(charsFolder:GetChildren()) do
-            if child:IsA("Model") and (child.Name == plr.Name or child:GetAttribute("UserId") == plr.UserId) then
+local function find_model_in_container(container, plr)
+    if not container or not plr then return nil end
+    local byName = container:FindFirstChild(plr.Name)
+    if byName and byName:IsA("Model") then
+        return byName
+    end
+    for _, child in ipairs(container:GetChildren()) do
+        if child:IsA("Model") then
+            if child.Name == plr.Name or child:GetAttribute("UserId") == plr.UserId or child:GetAttribute("PlayerName") == plr.Name then
                 return child
             end
         end
     end
+    return nil
+end
 
-    local pvsFolder = ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters")
-    if pvsFolder then
-        local culled = pvsFolder:FindFirstChild(plr.Name)
-        if culled and culled:IsA("Model") then
-            return culled
-        end
-    end
+local function get_character_model(plr)
+    if not plr then return nil end
+
+    local m1 = find_model_in_container(Workspace:FindFirstChild("Characters"), plr)
+    if m1 then return m1 end
+
+    local m2 = find_model_in_container(ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters"), plr)
+    if m2 then return m2 end
+
+    local m3 = find_model_in_container(Workspace, plr)
+    if m3 then return m3 end
 
     if plr.Character and plr.Character:IsA("Model") then
         return plr.Character
@@ -171,14 +169,15 @@ local function get_character_model(plr)
     return nil
 end
 
-local function estimate_pos_from_spawn_attr(plr)
-    if not plr then return nil end
-    local posAttr = plr:GetAttribute("PresentationSpawnPosition")
-    if typeof(posAttr) == "Vector3" then
-        return posAttr
+local function parse_vec3_attr(val)
+    if typeof(val) == "Vector3" then
+        return val
     end
-    if type(posAttr) == "string" then
-        local x, y, z = string.match(posAttr, "^%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*$")
+    if typeof(val) == "CFrame" then
+        return val.Position
+    end
+    if type(val) == "string" then
+        local x, y, z = string.match(val, "^%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*$")
         if x and y and z then
             return Vector3.new(tonumber(x), tonumber(y), tonumber(z))
         end
@@ -186,57 +185,92 @@ local function estimate_pos_from_spawn_attr(plr)
     return nil
 end
 
-local function get_model_parts_and_alive(plr, model)
-    if not plr then
-        return nil, nil, false, nil
+local function estimate_pos_from_spawn_attr(plr)
+    if not plr then return nil end
+    local keys = { "PresentationSpawnPosition", "LastPosition", "Position", "SpawnPosition", "ServerPosition" }
+    for _, k in ipairs(keys) do
+        local v = parse_vec3_attr(plr:GetAttribute(k))
+        if v then
+            return v
+        end
     end
+    return nil
+end
 
-    if plr:GetAttribute("Dead") == true or plr:GetAttribute("IsDead") == true then
-        return nil, nil, false, nil
-    end
-
-    local hpAttr = plr:GetAttribute("Health")
-    if type(hpAttr) == "number" and hpAttr <= 0 then
-        return nil, nil, false, nil
+local function is_player_dead(plr, model)
+    if plr then
+        if plr:GetAttribute("Dead") == true or plr:GetAttribute("IsDead") == true then
+            return true
+        end
+        local hpAttr = plr:GetAttribute("Health")
+        if type(hpAttr) == "number" and hpAttr <= 0 then
+            return true
+        end
     end
 
     if model and model.Parent then
         if model:GetAttribute("Dead") == true or model:GetAttribute("IsDead") == true then
-            return nil, nil, false, nil
+            return true
         end
         local mHp = model:GetAttribute("Health") or model:GetAttribute("HP")
         if type(mHp) == "number" and mHp <= 0 then
-            return nil, nil, false, nil
+            return true
         end
-
         local hum = model:FindFirstChildOfClass("Humanoid")
         if hum and hum.Health <= 0 then
-            return nil, nil, false, nil
+            return true
         end
+    end
 
+    return false
+end
+
+local function get_model_parts_and_alive(plr, model, key)
+    if not plr then
+        return nil, nil, false, nil
+    end
+
+    if is_player_dead(plr, model) then
+        EspState.LastKnownPos[key] = nil
+        return nil, nil, false, nil
+    end
+
+    if model and model.Parent then
         local root = model:FindFirstChild("HumanoidRootPart")
             or model:FindFirstChild("Torso")
             or model:FindFirstChild("UpperTorso")
             or model.PrimaryPart
 
+        local head = model:FindFirstChild("Head")
+        if head and not head:IsA("BasePart") then
+            head = nil
+        end
+
         if root and root:IsA("BasePart") then
-            local head = model:FindFirstChild("Head")
-            if head and not head:IsA("BasePart") then
-                head = nil
-            end
+            EspState.LastKnownPos[key] = { pos = root.Position, time = os.clock() }
             return root, head, true, nil
+        end
+
+        local okPiv, piv = pcall(function() return model:GetPivot() end)
+        if okPiv and typeof(piv) == "CFrame" and piv.Position.Magnitude > 0.1 then
+            EspState.LastKnownPos[key] = { pos = piv.Position, time = os.clock() }
+            return nil, head, true, piv.Position
         end
     end
 
-    local fallbackPos = estimate_pos_from_spawn_attr(plr)
-    if fallbackPos then
-        return nil, nil, true, fallbackPos
+    local spawnPos = estimate_pos_from_spawn_attr(plr)
+    if spawnPos then
+        return nil, nil, true, spawnPos
+    end
+
+    local cached = EspState.LastKnownPos[key]
+    if cached and (os.clock() - cached.time) <= 2.5 then
+        return nil, nil, true, cached.pos
     end
 
     return nil, nil, false, nil
 end
 
--- Расчёт дистанции от камеры / позиции локального игрока до цели (в метрах; 1 студ ~ 0.28 м, но для наглядности даём в метрах studs * 0.28 и студах)
 local function get_origin_position(cam)
     local myModel = get_character_model(LocalPlayer)
     if myModel and myModel.Parent then
@@ -338,7 +372,7 @@ local function update_fallback_billboard(key, root, distMeters, showBox, showDis
 
         local dLbl = Instance.new("TextLabel")
         dLbl.Name = "DistSideLabel"
-        dLbl.Size = UDim2.new(0, 72, 0, 18)
+        dLbl.Size = UDim2.new(0, 78, 0, 18)
         dLbl.Position = UDim2.new(1, 4, 0, 2)
         dLbl.BackgroundTransparency = 1
         dLbl.Text = ""
@@ -374,6 +408,57 @@ local function hide_all_boxes()
     end
 end
 
+-- Проекция 3D бокса по 8 углам чтобы рамка не терялась и не сжималась при движении/поворотах
+local function compute_projected_box(cam, centerWorld, head)
+    local topY = head and (head.Position.Y + 0.85) or (centerWorld.Y + 2.75)
+    local botY = centerWorld.Y - 3.05
+    local halfW = 1.45
+    local halfD = 1.45
+    local cx, cz = centerWorld.X, centerWorld.Z
+
+    local corners = {
+        Vector3.new(cx - halfW, topY, cz - halfD),
+        Vector3.new(cx + halfW, topY, cz - halfD),
+        Vector3.new(cx - halfW, topY, cz + halfD),
+        Vector3.new(cx + halfW, topY, cz + halfD),
+        Vector3.new(cx - halfW, botY, cz - halfD),
+        Vector3.new(cx + halfW, botY, cz - halfD),
+        Vector3.new(cx - halfW, botY, cz + halfD),
+        Vector3.new(cx + halfW, botY, cz + halfD),
+    }
+
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+    local anyInFront = false
+
+    for _, pt in ipairs(corners) do
+        local screenPt, onScreen = cam:WorldToViewportPoint(pt)
+        if screenPt.Z > 0.05 then
+            anyInFront = true
+            if screenPt.X < minX then minX = screenPt.X end
+            if screenPt.Y < minY then minY = screenPt.Y end
+            if screenPt.X > maxX then maxX = screenPt.X end
+            if screenPt.Y > maxY then maxY = screenPt.Y end
+        elseif onScreen then
+            anyInFront = true
+        end
+    end
+
+    if not anyInFront or minX == math.huge then
+        return nil
+    end
+
+    local vp = cam.ViewportSize
+    minX = math.clamp(minX, -200, vp.X + 200)
+    maxX = math.clamp(maxX, -200, vp.X + 200)
+    minY = math.clamp(minY, -200, vp.Y + 200)
+    maxY = math.clamp(maxY, -200, vp.Y + 200)
+
+    local width = math.max(maxX - minX, 12)
+    local height = math.max(maxY - minY, 16)
+    return minX, minY, width, height
+end
+
 local function step_box_esp()
     local cam = Workspace.CurrentCamera
     if not cam then return end
@@ -391,7 +476,7 @@ local function step_box_esp()
             activeKeys[key] = true
 
             local model = get_character_model(plr)
-            local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model)
+            local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model, key)
             local validTarget = alive and is_enemy_player(plr)
             local centerWorld = root and root.Position or fallbackPos
             local distMeters = centerWorld and ((centerWorld - originPos).Magnitude * 0.28) or nil
@@ -411,19 +496,8 @@ local function step_box_esp()
                     pack.outline.Visible = false
                     pack.distText.Visible = false
                 else
-                    local topPos = head and (head.Position + Vector3.new(0, 0.85, 0)) or (centerWorld + Vector3.new(0, 2.7, 0))
-                    local botPos = centerWorld - Vector3.new(0, 3.1, 0)
-
-                    local top2D, topVis = cam:WorldToViewportPoint(topPos)
-                    local bot2D, botVis = cam:WorldToViewportPoint(botPos)
-                    local root2D, rootVis = cam:WorldToViewportPoint(centerWorld)
-
-                    if (topVis or botVis or rootVis) and root2D.Z > 0.1 then
-                        local height = math.max(math.abs(bot2D.Y - top2D.Y), 10)
-                        local width = height * 0.58
-                        local x = root2D.X - width * 0.5
-                        local y = top2D.Y
-
+                    local x, y, width, height = compute_projected_box(cam, centerWorld, head)
+                    if x and y and width and height then
                         if EspState.BoxEnabled then
                             pack.outline.Position = Vector2.new(x, y)
                             pack.outline.Size = Vector2.new(width, height)
@@ -441,7 +515,7 @@ local function step_box_esp()
                         if EspState.DistanceEnabled and distMeters then
                             pack.distText.Text = string.format("%dm", math.floor(distMeters + 0.5))
                             pack.distText.Color = EspState.BoxColor
-                            pack.distText.Position = Vector2.new(x + width + 4, y + 1)
+                            pack.distText.Position = Vector2.new(x + width + 5, y + 1)
                             pack.distText.Visible = true
                         else
                             pack.distText.Visible = false
@@ -482,6 +556,14 @@ local function sync_esp_loop()
         end
         hide_all_boxes()
     end
+end
+
+local function cleanup_esp_storage()
+    if EspState.RenderConn then
+        EspState.RenderConn:Disconnect()
+        EspState.RenderConn = nil
+    end
+    clear_visual_objects()
 end
 
 local function get_gui_root()
@@ -730,7 +812,7 @@ local function build_distance_module(parentPage, orderIndex)
     desc.Size = UDim2.new(1, -100, 0, 16)
     desc.Position = UDim2.new(0, 12, 0, 33)
     desc.BackgroundTransparency = 1
-    desc.Text = "Показывает дистанцию (в метрах) сбоку от соперников"
+    desc.Text = "Живая дистанция в метрах рядом с соперниками"
     desc.TextColor3 = Theme.TextMuted
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 10
@@ -816,7 +898,7 @@ local function build_box_esp_module(parentPage, orderIndex)
     desc.Size = UDim2.new(1, -165, 0, 16)
     desc.Position = UDim2.new(0, 12, 0, 33)
     desc.BackgroundTransparency = 1
-    desc.Text = "2D рамка только на соперников (Characters + PVS)"
+    desc.Text = "Устойчивая 2D рамка по соперникам (Characters + PVS)"
     desc.TextColor3 = Theme.TextMuted
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 10
@@ -1144,7 +1226,7 @@ local function build_main_window(rootGui)
     tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
     tagLayout.Parent = tagHolder
 
-    create_badge(tagHolder, "ESP v3.2", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "ESP v3.3", Theme.AccentSoft, Theme.Accent)
     create_badge(tagHolder, "ENEMY ONLY", Color3.fromRGB(18, 46, 32), Theme.Success)
 
     local minBtn = Instance.new("TextButton")
@@ -1186,7 +1268,6 @@ local function build_main_window(rootGui)
     contentWrap.BackgroundTransparency = 1
     contentWrap.Parent = main
 
-    -- Фиксированный левый сайдбар без скролла и с явными координатами кнопок
     local sidebar = Instance.new("Frame")
     sidebar.Name = "Sidebar"
     sidebar.Size = UDim2.new(0, 152, 1, 0)
@@ -1211,8 +1292,8 @@ local function build_main_window(rootGui)
     pagesHost.Parent = contentWrap
 
     local tabs = {
-        { id = "ESP", label = "Esp", future = false, sub = "2D Box ESP по соперникам и настройка цвета" },
-        { id = "COMBAT", label = "Combat", future = false, sub = "Дистанция до соперников и модули боя" },
+        { id = "ESP", label = "Esp", future = false, sub = "Устойчивый 2D Box ESP по соперникам и цвет" },
+        { id = "COMBAT", label = "Combat", future = false, sub = "Живая дистанция в метрах до соперников" },
         { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
         { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
         { id = "MISC", label = "Misc", future = true, sub = "Раздел в разработке" },
