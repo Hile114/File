@@ -3,6 +3,7 @@ local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -32,12 +33,12 @@ local ColorPresets = {
 
 local EspState = {
     BoxEnabled = false,
-    BoxColor = Color3.fromRGB(34, 197, 94), -- Зеленый по умолчанию
+    BoxColor = Color3.fromRGB(34, 197, 94),
     EnemyOnly = true,
     SettingsOpen = false,
     RenderConn = nil,
-    Drawings = {}, -- [key] = { box = Drawing, outline = Drawing }
-    FallbackBoxes = {}, -- [key] = { gui = BillboardGui, stroke = UIStroke }
+    Drawings = {},
+    FallbackBoxes = {},
 }
 
 local MenuState = {
@@ -93,7 +94,6 @@ end
 local function get_player_team(plr)
     if not plr then return nil end
 
-    -- В Blox Strike команда часто хранится в атрибуте Team ("Counter-Terrorists", "Terrorists" и т.д.)
     local attrKeys = { "Team", "TeamId", "Side", "Faction", "Squad" }
     for _, key in ipairs(attrKeys) do
         local a = plr:GetAttribute(key)
@@ -141,7 +141,7 @@ end
 local function get_character_model(plr)
     if not plr then return nil end
 
-    -- Сначала проверяем Workspace.Characters по имени игрока
+    -- 1. Активные модели в Workspace.Characters
     local charsFolder = Workspace:FindFirstChild("Characters")
     if charsFolder then
         local byName = charsFolder:FindFirstChild(plr.Name)
@@ -155,7 +155,16 @@ local function get_character_model(plr)
         end
     end
 
-    -- Запасной вариант — стандартный Player.Character
+    -- 2. Отфильтрованные/скрытые по PVS модели в ReplicatedStorage._PVS_CulledCharacters
+    local pvsFolder = ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters")
+    if pvsFolder then
+        local culled = pvsFolder:FindFirstChild(plr.Name)
+        if culled and culled:IsA("Model") then
+            return culled
+        end
+    end
+
+    -- 3. Резервно Player.Character
     if plr.Character and plr.Character:IsA("Model") then
         return plr.Character
     end
@@ -163,42 +172,69 @@ local function get_character_model(plr)
     return nil
 end
 
-local function get_model_parts_and_alive(model)
-    if not model or not model.Parent then
-        return nil, nil, false
+local function estimate_pos_from_spawn_attr(plr)
+    if not plr then return nil end
+    local posAttr = plr:GetAttribute("PresentationSpawnPosition")
+    if typeof(posAttr) == "Vector3" then
+        return posAttr
+    end
+    if type(posAttr) == "string" then
+        local x, y, z = string.match(posAttr, "^%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*$")
+        if x and y and z then
+            return Vector3.new(tonumber(x), tonumber(y), tonumber(z))
+        end
+    end
+    return nil
+end
+
+local function get_model_parts_and_alive(plr, model)
+    if not plr then
+        return nil, nil, false, nil
     end
 
-    local root = model:FindFirstChild("HumanoidRootPart")
-        or model:FindFirstChild("Torso")
-        or model:FindFirstChild("UpperTorso")
-        or model.PrimaryPart
-
-    if not root or not root:IsA("BasePart") then
-        return nil, nil, false
+    if plr:GetAttribute("Dead") == true or plr:GetAttribute("IsDead") == true then
+        return nil, nil, false, nil
     end
 
-    local head = model:FindFirstChild("Head")
-    if head and not head:IsA("BasePart") then
-        head = nil
-    end
-
-    -- В Blox Strike у моделей может не быть Humanoid (как показал сканер), проверяем атрибуты/значения HP если есть
-    local hum = model:FindFirstChildOfClass("Humanoid")
-    if hum and hum.Health <= 0 then
-        return nil, nil, false
-    end
-
-    local hpAttr = model:GetAttribute("Health") or model:GetAttribute("HP")
+    local hpAttr = plr:GetAttribute("Health")
     if type(hpAttr) == "number" and hpAttr <= 0 then
-        return nil, nil, false
+        return nil, nil, false, nil
     end
 
-    local deadAttr = model:GetAttribute("IsDead") or model:GetAttribute("Dead")
-    if deadAttr == true then
-        return nil, nil, false
+    if model and model.Parent then
+        if model:GetAttribute("Dead") == true or model:GetAttribute("IsDead") == true then
+            return nil, nil, false, nil
+        end
+        local mHp = model:GetAttribute("Health") or model:GetAttribute("HP")
+        if type(mHp) == "number" and mHp <= 0 then
+            return nil, nil, false, nil
+        end
+
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then
+            return nil, nil, false, nil
+        end
+
+        local root = model:FindFirstChild("HumanoidRootPart")
+            or model:FindFirstChild("Torso")
+            or model:FindFirstChild("UpperTorso")
+            or model.PrimaryPart
+
+        if root and root:IsA("BasePart") then
+            local head = model:FindFirstChild("Head")
+            if head and not head:IsA("BasePart") then
+                head = nil
+            end
+            return root, head, true, nil
+        end
     end
 
-    return root, head, true
+    local fallbackPos = estimate_pos_from_spawn_attr(plr)
+    if fallbackPos then
+        return nil, nil, true, fallbackPos
+    end
+
+    return nil, nil, false, nil
 end
 
 local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "function") and type(Drawing.new) == "function"
@@ -302,23 +338,24 @@ local function step_box_esp()
             activeKeys[key] = true
 
             local model = get_character_model(plr)
-            local root, head, alive = get_model_parts_and_alive(model)
+            local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model)
             local validTarget = alive and is_enemy_player(plr)
 
             if not HAS_DRAWING then
                 update_fallback_billboard(key, root, validTarget)
             else
                 local pack = get_or_create_drawing_box(key)
-                if not validTarget or not root then
+                local centerWorld = root and root.Position or fallbackPos
+                if not validTarget or not centerWorld then
                     pack.box.Visible = false
                     pack.outline.Visible = false
                 else
-                    local topPos = head and (head.Position + Vector3.new(0, 0.85, 0)) or (root.Position + Vector3.new(0, 2.7, 0))
-                    local botPos = root.Position - Vector3.new(0, 3.1, 0)
+                    local topPos = head and (head.Position + Vector3.new(0, 0.85, 0)) or (centerWorld + Vector3.new(0, 2.7, 0))
+                    local botPos = centerWorld - Vector3.new(0, 3.1, 0)
 
                     local top2D, topVis = cam:WorldToViewportPoint(topPos)
                     local bot2D, botVis = cam:WorldToViewportPoint(botPos)
-                    local root2D, rootVis = cam:WorldToViewportPoint(root.Position)
+                    local root2D, rootVis = cam:WorldToViewportPoint(centerWorld)
 
                     if (topVis or botVis or rootVis) and root2D.Z > 0.1 then
                         local height = math.max(math.abs(bot2D.Y - top2D.Y), 10)
@@ -343,7 +380,6 @@ local function step_box_esp()
         end
     end
 
-    -- Скрываем боксы игроков, которые вышли или умерли
     for key, pack in pairs(EspState.Drawings) do
         if not activeKeys[key] then
             if pack.box then pack.box.Visible = false end
@@ -536,11 +572,11 @@ local function create_section_header(parent, titleText, subText, orderIndex)
     return card
 end
 
-local function create_placeholder_card(parent, titleText, descText, tagText, orderIndex)
+local function create_future_card(parent, tabLabel, orderIndex)
     local card = Instance.new("Frame")
-    card.Name = "ModuleSlot"
-    card.LayoutOrder = orderIndex or 10
-    card.Size = UDim2.new(1, 0, 0, 56)
+    card.Name = "FutureModuleSlot"
+    card.LayoutOrder = orderIndex or 2
+    card.Size = UDim2.new(1, 0, 0, 58)
     card.BackgroundColor3 = Theme.BgCard
     card.BorderSizePixel = 0
     card.Parent = parent
@@ -549,9 +585,9 @@ local function create_placeholder_card(parent, titleText, descText, tagText, ord
 
     local title = Instance.new("TextLabel")
     title.Size = UDim2.new(1, -110, 0, 18)
-    title.Position = UDim2.new(0, 12, 0, 9)
+    title.Position = UDim2.new(0, 12, 0, 10)
     title.BackgroundTransparency = 1
-    title.Text = titleText
+    title.Text = tabLabel
     title.TextColor3 = Theme.TextPrimary
     title.Font = Enum.Font.GothamBold
     title.TextSize = 12
@@ -560,9 +596,9 @@ local function create_placeholder_card(parent, titleText, descText, tagText, ord
 
     local desc = Instance.new("TextLabel")
     desc.Size = UDim2.new(1, -110, 0, 16)
-    desc.Position = UDim2.new(0, 12, 0, 29)
+    desc.Position = UDim2.new(0, 12, 0, 31)
     desc.BackgroundTransparency = 1
-    desc.Text = descText
+    desc.Text = "Раздел запланирован. Функции добавим в следующих обновлениях."
     desc.TextColor3 = Theme.TextMuted
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 10
@@ -570,8 +606,8 @@ local function create_placeholder_card(parent, titleText, descText, tagText, ord
     desc.Parent = card
 
     local pill = Instance.new("Frame")
-    pill.Size = UDim2.new(0, 82, 0, 26)
-    pill.Position = UDim2.new(1, -94, 0.5, -13)
+    pill.Size = UDim2.new(0, 86, 0, 24)
+    pill.Position = UDim2.new(1, -98, 0.5, -12)
     pill.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
     pill.BorderSizePixel = 0
     pill.Parent = card
@@ -581,7 +617,7 @@ local function create_placeholder_card(parent, titleText, descText, tagText, ord
     local pillLbl = Instance.new("TextLabel")
     pillLbl.Size = UDim2.new(1, 0, 1, 0)
     pillLbl.BackgroundTransparency = 1
-    pillLbl.Text = tagText or "READY"
+    pillLbl.Text = "В будущем"
     pillLbl.TextColor3 = Theme.TextMuted
     pillLbl.Font = Enum.Font.GothamBold
     pillLbl.TextSize = 10
@@ -626,7 +662,7 @@ local function build_box_esp_module(parentPage, orderIndex)
     desc.Size = UDim2.new(1, -165, 0, 16)
     desc.Position = UDim2.new(0, 12, 0, 33)
     desc.BackgroundTransparency = 1
-    desc.Text = "2D рамка только на соперников (Workspace.Characters)"
+    desc.Text = "2D рамка только на соперников (Characters + PVS)"
     desc.TextColor3 = Theme.TextMuted
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 10
@@ -958,7 +994,7 @@ local function build_main_window(rootGui)
     tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
     tagLayout.Parent = tagHolder
 
-    create_badge(tagHolder, "ESP v2", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "ESP v3.1", Theme.AccentSoft, Theme.Accent)
     create_badge(tagHolder, "ENEMY ONLY", Color3.fromRGB(18, 46, 32), Theme.Success)
 
     local minBtn = Instance.new("TextButton")
@@ -1000,14 +1036,17 @@ local function build_main_window(rootGui)
     contentWrap.BackgroundTransparency = 1
     contentWrap.Parent = main
 
-    local sidebar = Instance.new("Frame")
+    local sidebar = Instance.new("ScrollingFrame")
     sidebar.Name = "Sidebar"
-    sidebar.Size = UDim2.new(0, 146, 1, 0)
+    sidebar.Size = UDim2.new(0, 152, 1, 0)
     sidebar.BackgroundColor3 = Theme.BgSidebar
     sidebar.BorderSizePixel = 0
-    sidebar.ClipsDescendants = true
+    sidebar.ScrollBarThickness = 2
+    sidebar.ScrollBarImageColor3 = Theme.Accent
+    sidebar.CanvasSize = UDim2.new(0, 0, 0, 0)
+    sidebar.AutomaticCanvasSize = Enum.AutomaticSize.Y
     sidebar.Parent = contentWrap
-    add_padding(sidebar, 10, 8, 10, 8)
+    add_padding(sidebar, 8, 8, 8, 8)
 
     local sideDivider = Instance.new("Frame")
     sideDivider.Size = UDim2.new(0, 1, 1, 0)
@@ -1018,23 +1057,23 @@ local function build_main_window(rootGui)
     sideDivider.Parent = sidebar
 
     local navList = Instance.new("UIListLayout")
-    navList.Padding = UDim.new(0, 6)
+    navList.Padding = UDim.new(0, 5)
     navList.SortOrder = Enum.SortOrder.LayoutOrder
     navList.Parent = sidebar
 
     local pagesHost = Instance.new("Frame")
     pagesHost.Name = "PagesHost"
-    pagesHost.Size = UDim2.new(1, -146, 1, 0)
-    pagesHost.Position = UDim2.new(0, 146, 0, 0)
+    pagesHost.Size = UDim2.new(1, -152, 1, 0)
+    pagesHost.Position = UDim2.new(0, 152, 0, 0)
     pagesHost.BackgroundTransparency = 1
     pagesHost.Parent = contentWrap
 
     local tabs = {
-        { id = "ESP", label = "ESP", sub = "Подсветка соперников, боксы и настройка цвета" },
-        { id = "COMBAT", label = "Combat", sub = "Стрельба, аим и помощь при наведении" },
-        { id = "MOVEMENT", label = "Movement", sub = "Передвижение, распрыжка и контроль физики" },
-        { id = "WEAPON", label = "Weapon", sub = "Отдача, разброс, скорострельность и поведение оружия" },
-        { id = "MISC", label = "Misc", sub = "Утилиты матча, интерфейс и настройки меню" },
+        { id = "ESP", label = "Esp", future = false, sub = "2D Box ESP по соперникам и настройка цвета" },
+        { id = "COMBAT", label = "Combat", future = true, sub = "Раздел в разработке" },
+        { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
+        { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
+        { id = "MISC", label = "Misc", future = true, sub = "Раздел в разработке" },
     }
 
     local pages = {}
@@ -1057,7 +1096,7 @@ local function build_main_window(rootGui)
                 BackgroundTransparency = isSel and 0 or 1,
             }, 0.14)
             tween_props(item.label, {
-                TextColor3 = isSel and Theme.Accent or Theme.TextPrimary,
+                TextColor3 = isSel and Theme.Accent or (item.future and Theme.TextMuted or Theme.TextPrimary),
             }, 0.14)
             item.stroke.Color = isSel and Theme.Accent or Theme.Border
             item.stroke.Transparency = isSel and 0.25 or 0.55
@@ -1068,7 +1107,7 @@ local function build_main_window(rootGui)
         local navBtn = Instance.new("TextButton")
         navBtn.Name = "Tab_" .. tabInfo.id
         navBtn.LayoutOrder = idx
-        navBtn.Size = UDim2.new(1, 0, 0, 36)
+        navBtn.Size = UDim2.new(1, 0, 0, tabInfo.future and 44 or 34)
         navBtn.BackgroundColor3 = Theme.BgCard
         navBtn.Text = ""
         navBtn.BorderSizePixel = 0
@@ -1087,21 +1126,35 @@ local function build_main_window(rootGui)
         add_corner(indicator, 2)
 
         local nLabel = Instance.new("TextLabel")
-        nLabel.Size = UDim2.new(1, -20, 1, 0)
-        nLabel.Position = UDim2.new(0, 16, 0, 0)
+        nLabel.Size = UDim2.new(1, -20, 0, 16)
+        nLabel.Position = UDim2.new(0, 16, 0, tabInfo.future and 4 or 9)
         nLabel.BackgroundTransparency = 1
         nLabel.Text = tabInfo.label
-        nLabel.TextColor3 = Theme.TextPrimary
+        nLabel.TextColor3 = tabInfo.future and Theme.TextMuted or Theme.TextPrimary
         nLabel.Font = Enum.Font.GothamBold
         nLabel.TextSize = 12
         nLabel.TextXAlignment = Enum.TextXAlignment.Left
         nLabel.Parent = navBtn
+
+        if tabInfo.future then
+            local fSub = Instance.new("TextLabel")
+            fSub.Size = UDim2.new(1, -20, 0, 14)
+            fSub.Position = UDim2.new(0, 16, 0, 22)
+            fSub.BackgroundTransparency = 1
+            fSub.Text = "В будущем"
+            fSub.TextColor3 = Color3.fromRGB(110, 122, 144)
+            fSub.Font = Enum.Font.Gotham
+            fSub.TextSize = 9
+            fSub.TextXAlignment = Enum.TextXAlignment.Left
+            fSub.Parent = navBtn
+        end
 
         navButtons[tabInfo.id] = {
             btn = navBtn,
             indicator = indicator,
             label = nLabel,
             stroke = nStroke,
+            future = tabInfo.future,
         }
 
         local page = Instance.new("ScrollingFrame")
@@ -1126,13 +1179,7 @@ local function build_main_window(rootGui)
         if tabInfo.id == "ESP" then
             build_box_esp_module(page, 2)
         else
-            create_placeholder_card(
-                page,
-                "Слот под функции (" .. tabInfo.label .. ")",
-                "Каркас вкладки готов. Укажи, какие модули добавить сюда дальше.",
-                "SLOT",
-                2
-            )
+            create_future_card(page, tabInfo.label, 2)
         end
 
         pages[tabInfo.id] = page
