@@ -35,6 +35,7 @@ local EspState = {
     BoxEnabled = false,
     DistanceEnabled = false,
     TracersEnabled = false,
+    SkeletonEnabled = false,
     BoxColor = Color3.fromRGB(34, 197, 94),
     EnemyOnly = true,
     SettingsOpen = false,
@@ -42,6 +43,7 @@ local EspState = {
     BoxDrawings = {},
     DistDrawings = {},
     TracerDrawings = {},
+    SkeletonDrawings = {},
     FallbackBoxes = {},
     FallbackDists = {},
     SmoothedBoxes = {},
@@ -99,6 +101,136 @@ local function clear_tracer_visuals()
     EspState.TracerDrawings = {}
 end
 
+local function clear_skeleton_visuals()
+    for _, sList in pairs(EspState.SkeletonDrawings) do
+        for _, seg in ipairs(sList) do
+            if seg.line then pcall(function() seg.line:Remove() end) end
+            if seg.outline then pcall(function() seg.outline:Remove() end) end
+        end
+    end
+    EspState.SkeletonDrawings = {}
+end
+
+local function hide_skeleton_visuals()
+    for _, sList in pairs(EspState.SkeletonDrawings) do
+        for _, seg in ipairs(sList) do
+            if seg.line then seg.line.Visible = false end
+            if seg.outline then seg.outline.Visible = false end
+        end
+    end
+end
+
+local function get_or_create_skeleton_segments(key, count)
+    local sList = EspState.SkeletonDrawings[key]
+    if sList and #sList == count then
+        return sList
+    end
+    if sList then
+        for _, seg in ipairs(sList) do
+            if seg.line then pcall(function() seg.line:Remove() end) end
+            if seg.outline then pcall(function() seg.outline:Remove() end) end
+        end
+    end
+    sList = {}
+    for i = 1, count do
+        local outline = Drawing.new("Line")
+        outline.Thickness = 3
+        outline.Color = Color3.fromRGB(0, 0, 0)
+        outline.Transparency = 0.75
+        outline.Visible = false
+
+        local line = Drawing.new("Line")
+        line.Thickness = 1.5
+        line.Color = EspState.BoxColor
+        line.Transparency = 1
+        line.Visible = false
+
+        sList[i] = { line = line, outline = outline }
+    end
+    EspState.SkeletonDrawings[key] = sList
+    return sList
+end
+
+local function get_skeleton_bones(model, centerWorld, head)
+    local bones = {}
+    local function add_bone(pA, pB)
+        if typeof(pA) == "Vector3" and typeof(pB) == "Vector3" then
+            table.insert(bones, { pA, pB })
+        end
+    end
+
+    if model and model.Parent then
+        local hPart = head or model:FindFirstChild("Head")
+        local uTorso = model:FindFirstChild("UpperTorso")
+        local lTorso = model:FindFirstChild("LowerTorso")
+        local torso = model:FindFirstChild("Torso")
+        local root = model:FindFirstChild("HumanoidRootPart")
+
+        if hPart and uTorso and lTorso then
+            local pHead = hPart:IsA("BasePart") and hPart.Position or (centerWorld + Vector3.new(0, 2.0, 0))
+            local pNeck = uTorso:IsA("BasePart") and (uTorso.Position + Vector3.new(0, uTorso.Size.Y * 0.45, 0)) or (centerWorld + Vector3.new(0, 1.35, 0))
+            local pPelvis = lTorso:IsA("BasePart") and lTorso.Position or centerWorld
+            add_bone(pHead, pNeck)
+            add_bone(pNeck, pPelvis)
+
+            local pairsR6 = {
+                { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
+                { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
+                { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
+                { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
+            }
+            for _, pr in ipairs(pairsR6) do
+                local a = model:FindFirstChild(pr[1])
+                local b = model:FindFirstChild(pr[2])
+                if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+                    add_bone(a.Position, b.Position)
+                end
+            end
+            if #bones >= 2 then return bones end
+        end
+
+        if torso and torso:IsA("BasePart") then
+            local pHead = (hPart and hPart:IsA("BasePart")) and hPart.Position or (torso.Position + Vector3.new(0, 1.5, 0))
+            local pTop = torso.Position + Vector3.new(0, torso.Size.Y * 0.45, 0)
+            local pBot = torso.Position - Vector3.new(0, torso.Size.Y * 0.45, 0)
+            add_bone(pHead, pTop)
+            add_bone(pTop, pBot)
+
+            local la = model:FindFirstChild("Left Arm")
+            local ra = model:FindFirstChild("Right Arm")
+            local ll = model:FindFirstChild("Left Leg")
+            local rl = model:FindFirstChild("Right Leg")
+            if la and la:IsA("BasePart") then add_bone(pTop + Vector3.new(-torso.Size.X * 0.5, 0, 0), la.Position - Vector3.new(0, la.Size.Y * 0.35, 0)) end
+            if ra and ra:IsA("BasePart") then add_bone(pTop + Vector3.new(torso.Size.X * 0.5, 0, 0), ra.Position - Vector3.new(0, ra.Size.Y * 0.35, 0)) end
+            if ll and ll:IsA("BasePart") then add_bone(pBot + Vector3.new(-torso.Size.X * 0.25, 0, 0), ll.Position - Vector3.new(0, ll.Size.Y * 0.45, 0)) end
+            if rl and rl:IsA("BasePart") then add_bone(pBot + Vector3.new(torso.Size.X * 0.25, 0, 0), rl.Position - Vector3.new(0, rl.Size.Y * 0.45, 0)) end
+            return bones
+        end
+
+        if root and root:IsA("BasePart") then
+            local pHead = (hPart and hPart:IsA("BasePart")) and hPart.Position or (root.Position + Vector3.new(0, 2.0, 0))
+            local pHip = root.Position - Vector3.new(0, 0.8, 0)
+            local pFootL = root.Position + Vector3.new(-0.6, -2.7, 0)
+            local pFootR = root.Position + Vector3.new(0.6, -2.7, 0)
+            add_bone(pHead, root.Position + Vector3.new(0, 1.1, 0))
+            add_bone(root.Position + Vector3.new(0, 1.1, 0), pHip)
+            add_bone(pHip, pFootL)
+            add_bone(pHip, pFootR)
+            return bones
+        end
+    end
+
+    if centerWorld then
+        local pHead = centerWorld + Vector3.new(0, 2.0, 0)
+        local pHip = centerWorld - Vector3.new(0, 0.7, 0)
+        add_bone(pHead, centerWorld + Vector3.new(0, 1.1, 0))
+        add_bone(centerWorld + Vector3.new(0, 1.1, 0), pHip)
+        add_bone(pHip, centerWorld + Vector3.new(-0.55, -2.7, 0))
+        add_bone(pHip, centerWorld + Vector3.new(0.55, -2.7, 0))
+    end
+    return bones
+end
+
 local function cleanup_esp_storage()
     if EspState.RenderConn then
         EspState.RenderConn:Disconnect()
@@ -107,6 +239,7 @@ local function cleanup_esp_storage()
     clear_box_visuals()
     clear_dist_visuals()
     clear_tracer_visuals()
+    clear_skeleton_visuals()
 end
 
 local function normalize_team_value(val)
@@ -530,7 +663,10 @@ local function step_esp_features()
     if not EspState.TracersEnabled then
         hide_tracer_visuals()
     end
-    if not EspState.BoxEnabled and not EspState.DistanceEnabled and not EspState.TracersEnabled then
+    if not EspState.SkeletonEnabled then
+        hide_skeleton_visuals()
+    end
+    if not EspState.BoxEnabled and not EspState.DistanceEnabled and not EspState.TracersEnabled and not EspState.SkeletonEnabled then
         return
     end
 
@@ -613,6 +749,37 @@ local function step_esp_features()
                 end
             end
 
+            -- 2b. Функция Skeleton (вкладка Esp, рядом с Box ESP и Tracers)
+            if EspState.SkeletonEnabled and HAS_DRAWING then
+                local bones = validTarget and centerWorld and get_skeleton_bones(model, centerWorld, head) or {}
+                local sList = get_or_create_skeleton_segments(key, math.max(#bones, 1))
+                for idx, seg in ipairs(sList) do
+                    local b = bones[idx]
+                    if b then
+                        local sA, onA = cam:WorldToViewportPoint(b[1])
+                        local sB, onB = cam:WorldToViewportPoint(b[2])
+                        if sA.Z > 0.1 and sB.Z > 0.1 and (onA or onB or (sA.X >= -200 and sA.X <= vp.X + 200)) then
+                            local ptA = Vector2.new(sA.X, sA.Y)
+                            local ptB = Vector2.new(sB.X, sB.Y)
+                            seg.outline.From = ptA
+                            seg.outline.To = ptB
+                            seg.outline.Visible = true
+
+                            seg.line.From = ptA
+                            seg.line.To = ptB
+                            seg.line.Color = EspState.BoxColor
+                            seg.line.Visible = true
+                        else
+                            seg.line.Visible = false
+                            seg.outline.Visible = false
+                        end
+                    else
+                        seg.line.Visible = false
+                        seg.outline.Visible = false
+                    end
+                end
+            end
+
             -- 3. Отдельная функция Distance (вкладка Combat, сама по себе)
             if EspState.DistanceEnabled then
                 if not HAS_DRAWING then
@@ -655,6 +822,15 @@ local function step_esp_features()
         end
     end
 
+    for key, sList in pairs(EspState.SkeletonDrawings) do
+        if not activeKeys[key] or not EspState.SkeletonEnabled then
+            for _, seg in ipairs(sList) do
+                if seg.line then seg.line.Visible = false end
+                if seg.outline then seg.outline.Visible = false end
+            end
+        end
+    end
+
     for key, dPack in pairs(EspState.DistDrawings) do
         if not activeKeys[key] or not EspState.DistanceEnabled then
             if dPack.text then dPack.text.Visible = false end
@@ -668,7 +844,7 @@ local function step_esp_features()
 end
 
 local function sync_esp_loop()
-    if EspState.BoxEnabled or EspState.DistanceEnabled or EspState.TracersEnabled then
+    if EspState.BoxEnabled or EspState.DistanceEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled then
         if not EspState.RenderConn then
             EspState.RenderConn = RunService.RenderStepped:Connect(step_esp_features)
         end
@@ -680,6 +856,7 @@ local function sync_esp_loop()
         hide_box_visuals()
         hide_dist_visuals()
         hide_tracer_visuals()
+        hide_skeleton_visuals()
     end
 end
 
@@ -1055,6 +1232,82 @@ local function build_tracers_module(parentPage, orderIndex)
     return card
 end
 
+local function build_skeleton_module(parentPage, orderIndex)
+    local card = Instance.new("Frame")
+    card.Name = "SkeletonEspCard"
+    card.LayoutOrder = orderIndex or 5
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parentPage
+    add_corner(card, 8)
+    local cardStroke = add_stroke(card, Theme.Border, 1, 0.35)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -100, 0, 18)
+    title.Position = UDim2.new(0, 12, 0, 10)
+    title.BackgroundTransparency = 1
+    title.Text = "Skeleton"
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -100, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 33)
+    desc.BackgroundTransparency = 1
+    desc.Text = "Скелет соперников (голова, корпус, руки и ноги)"
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "SkeletonToggle"
+    toggleBtn.Size = UDim2.new(0, 66, 0, 28)
+    toggleBtn.Position = UDim2.new(1, -76, 0.5, -14)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Theme.TextMuted
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = card
+    add_corner(toggleBtn, 6)
+    local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
+
+    local function sync_skel_visual()
+        if EspState.SkeletonEnabled then
+            toggleBtn.Text = "ON"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(20, 68, 38) }, 0.14)
+            toggleBtn.TextColor3 = Theme.Success
+            toggleStroke.Color = Theme.Success
+            cardStroke.Color = Theme.Success
+            cardStroke.Transparency = 0.35
+        else
+            toggleBtn.Text = "OFF"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(28, 35, 48) }, 0.14)
+            toggleBtn.TextColor3 = Theme.TextMuted
+            toggleStroke.Color = Theme.Border
+            cardStroke.Color = Theme.Border
+            cardStroke.Transparency = 0.35
+        end
+    end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        EspState.SkeletonEnabled = not EspState.SkeletonEnabled
+        sync_skel_visual()
+        sync_esp_loop()
+    end)
+
+    sync_skel_visual()
+    return card
+end
+
 local function build_box_esp_module(parentPage, orderIndex)
     local card = Instance.new("Frame")
     card.Name = "BoxEspCard"
@@ -1419,7 +1672,7 @@ local function build_main_window(rootGui)
     tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
     tagLayout.Parent = tagHolder
 
-    create_badge(tagHolder, "ESP v3.5", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "ESP v3.6", Theme.AccentSoft, Theme.Accent)
     create_badge(tagHolder, "ENEMY ONLY", Color3.fromRGB(18, 46, 32), Theme.Success)
 
     local minBtn = Instance.new("TextButton")
@@ -1485,7 +1738,7 @@ local function build_main_window(rootGui)
     pagesHost.Parent = contentWrap
 
     local tabs = {
-        { id = "ESP", label = "Esp", future = false, sub = "Box ESP и Tracers" },
+        { id = "ESP", label = "Esp", future = false, sub = "Box ESP, Tracers и Skeleton" },
         { id = "COMBAT", label = "Combat", future = false, sub = "Отдельная функция Distance (без Box)" },
         { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
         { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
@@ -1600,6 +1853,7 @@ local function build_main_window(rootGui)
         if tabInfo.id == "ESP" then
             build_box_esp_module(page, 2)
             build_tracers_module(page, 4)
+            build_skeleton_module(page, 5)
         elseif tabInfo.id == "COMBAT" then
             build_distance_module(page, 2)
         else
