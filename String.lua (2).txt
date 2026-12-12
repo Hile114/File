@@ -1,7 +1,8 @@
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
-local GuiService = game:GetService("GuiService")
+local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -20,11 +21,262 @@ local Theme = {
     Danger = Color3.fromRGB(239, 68, 68),
 }
 
+local ColorPresets = {
+    { name = "Green", color = Color3.fromRGB(34, 197, 94) },
+    { name = "Red", color = Color3.fromRGB(239, 68, 68) },
+    { name = "Cyan", color = Color3.fromRGB(6, 182, 212) },
+    { name = "Amber", color = Color3.fromRGB(245, 158, 11) },
+    { name = "Purple", color = Color3.fromRGB(168, 85, 247) },
+    { name = "White", color = Color3.fromRGB(248, 250, 252) },
+}
+
+local EspState = {
+    BoxEnabled = false,
+    BoxColor = Color3.fromRGB(34, 197, 94), -- Зеленый по умолчанию
+    EnemyOnly = true,
+    SettingsOpen = false,
+    RenderConn = nil,
+    Drawings = {}, -- [Player] = { box = Drawing, outline = Drawing }
+    FallbackBoxes = {}, -- [Player] = { gui = BillboardGui, stroke = UIStroke }
+}
+
 local MenuState = {
-    ActiveTab = "COMBAT",
+    ActiveTab = "ESP",
     Minimized = false,
     Gui = nil,
 }
+
+local function cleanup_esp_storage()
+    if EspState.RenderConn then
+        EspState.RenderConn:Disconnect()
+        EspState.RenderConn = nil
+    end
+    for _, pack in pairs(EspState.Drawings) do
+        if pack.box then pcall(function() pack.box:Remove() end) end
+        if pack.outline then pcall(function() pack.outline:Remove() end) end
+    end
+    EspState.Drawings = {}
+
+    for _, fb in pairs(EspState.FallbackBoxes) do
+        if fb.gui then pcall(function() fb.gui:Destroy() end) end
+    end
+    EspState.FallbackBoxes = {}
+end
+
+local function is_enemy_player(plr)
+    if not plr or plr == LocalPlayer then
+        return false
+    end
+    if not EspState.EnemyOnly then
+        return true
+    end
+
+    -- 1. Стандартная проверка Team / TeamColor в Roblox
+    if LocalPlayer.Team ~= nil and plr.Team ~= nil then
+        if LocalPlayer.Team == plr.Team then
+            return false
+        end
+        return true
+    end
+
+    if LocalPlayer.TeamColor ~= nil and plr.TeamColor ~= nil and not LocalPlayer.Neutral and not plr.Neutral then
+        if LocalPlayer.TeamColor == plr.TeamColor then
+            return false
+        end
+        return true
+    end
+
+    -- 2. Проверка кастомных атрибутов команды (часто в шутерах типа Blox Strike)
+    local attrKeys = { "Team", "TeamId", "Side", "Faction", "Squad" }
+    for _, key in ipairs(attrKeys) do
+        local myAttr = LocalPlayer:GetAttribute(key)
+        local plAttr = plr:GetAttribute(key)
+        if myAttr ~= nil and plAttr ~= nil then
+            return myAttr ~= plAttr
+        end
+    end
+
+    -- 3. Проверка StringValue / IntValue / ObjectValue в папке игрока
+    for _, key in ipairs(attrKeys) do
+        local myVal = LocalPlayer:FindFirstChild(key)
+        local plVal = plr:FindFirstChild(key)
+        if myVal and plVal and myVal:IsA("ValueBase") and plVal:IsA("ValueBase") then
+            return myVal.Value ~= plVal.Value
+        end
+    end
+
+    -- Если команды не заданы (например, разминка / FFA), считаем соперником
+    return true
+end
+
+local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "function") and type(Drawing.new) == "function"
+
+local function remove_player_esp(plr)
+    local pack = EspState.Drawings[plr]
+    if pack then
+        if pack.box then pcall(function() pack.box:Remove() end) end
+        if pack.outline then pcall(function() pack.outline:Remove() end) end
+        EspState.Drawings[plr] = nil
+    end
+    local fb = EspState.FallbackBoxes[plr]
+    if fb then
+        if fb.gui then pcall(function() fb.gui:Destroy() end) end
+        EspState.FallbackBoxes[plr] = nil
+    end
+end
+
+local function get_or_create_drawing_box(plr)
+    local pack = EspState.Drawings[plr]
+    if pack then return pack end
+
+    local outline = Drawing.new("Square")
+    outline.Filled = false
+    outline.Thickness = 3
+    outline.Color = Color3.fromRGB(0, 0, 0)
+    outline.Transparency = 0.85
+    outline.Visible = false
+
+    local box = Drawing.new("Square")
+    box.Filled = false
+    box.Thickness = 1.5
+    box.Color = EspState.BoxColor
+    box.Transparency = 1
+    box.Visible = false
+
+    pack = { box = box, outline = outline }
+    EspState.Drawings[plr] = pack
+    return pack
+end
+
+local function update_fallback_billboard(plr, char, root, show)
+    local fb = EspState.FallbackBoxes[plr]
+    if not show or not char or not root then
+        if fb and fb.gui then
+            fb.gui.Enabled = false
+        end
+        return
+    end
+
+    if not fb or not fb.gui or fb.gui.Parent ~= root then
+        if fb and fb.gui then pcall(function() fb.gui:Destroy() end) end
+        local bg = Instance.new("BillboardGui")
+        bg.Name = "BS_BoxESP"
+        bg.Adornee = root
+        bg.Size = UDim2.new(4.2, 0, 5.6, 0)
+        bg.StudsOffset = Vector3.new(0, -0.3, 0)
+        bg.AlwaysOnTop = true
+        bg.Parent = root
+
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(1, 0, 1, 0)
+        frame.BackgroundTransparency = 1
+        frame.BorderSizePixel = 0
+        frame.Parent = bg
+
+        local outerStroke = Instance.new("UIStroke")
+        outerStroke.Color = Color3.fromRGB(0, 0, 0)
+        outerStroke.Thickness = 2.6
+        outerStroke.Parent = frame
+
+        local inner = Instance.new("Frame")
+        inner.Size = UDim2.new(1, -2, 1, -2)
+        inner.Position = UDim2.new(0, 1, 0, 1)
+        inner.BackgroundTransparency = 1
+        inner.BorderSizePixel = 0
+        inner.Parent = frame
+
+        local innerStroke = Instance.new("UIStroke")
+        innerStroke.Color = EspState.BoxColor
+        innerStroke.Thickness = 1.5
+        innerStroke.Parent = inner
+
+        fb = { gui = bg, stroke = innerStroke }
+        EspState.FallbackBoxes[plr] = fb
+    end
+
+    fb.stroke.Color = EspState.BoxColor
+    fb.gui.Enabled = true
+end
+
+local function step_box_esp()
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local char = plr.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+            local head = char and char:FindFirstChild("Head")
+
+            local validTarget = EspState.BoxEnabled
+                and char ~= nil
+                and root ~= nil
+                and hum ~= nil
+                and hum.Health > 0
+                and is_enemy_player(plr)
+
+            if not HAS_DRAWING then
+                update_fallback_billboard(plr, char, root, validTarget)
+            else
+                local pack = get_or_create_drawing_box(plr)
+                if not validTarget then
+                    pack.box.Visible = false
+                    pack.outline.Visible = false
+                else
+                    local topPos = head and (head.Position + Vector3.new(0, 0.85, 0)) or (root.Position + Vector3.new(0, 2.7, 0))
+                    local botPos = root.Position - Vector3.new(0, 3.1, 0)
+
+                    local top2D, topVis = cam:WorldToViewportPoint(topPos)
+                    local bot2D, botVis = cam:WorldToViewportPoint(botPos)
+                    local root2D, rootVis = cam:WorldToViewportPoint(root.Position)
+
+                    if (topVis or botVis or rootVis) and root2D.Z > 0.1 then
+                        local height = math.max(math.abs(bot2D.Y - top2D.Y), 10)
+                        local width = height * 0.58
+                        local x = root2D.X - width * 0.5
+                        local y = top2D.Y
+
+                        pack.outline.Position = Vector2.new(x, y)
+                        pack.outline.Size = Vector2.new(width, height)
+                        pack.outline.Visible = true
+
+                        pack.box.Position = Vector2.new(x, y)
+                        pack.box.Size = Vector2.new(width, height)
+                        pack.box.Color = EspState.BoxColor
+                        pack.box.Visible = true
+                    else
+                        pack.box.Visible = false
+                        pack.outline.Visible = false
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function start_esp_loop()
+    if EspState.RenderConn then return end
+    EspState.RenderConn = RunService.RenderStepped:Connect(step_box_esp)
+end
+
+local function stop_esp_loop()
+    if EspState.RenderConn then
+        EspState.RenderConn:Disconnect()
+        EspState.RenderConn = nil
+    end
+    for _, pack in pairs(EspState.Drawings) do
+        if pack.box then pack.box.Visible = false end
+        if pack.outline then pack.outline.Visible = false end
+    end
+    for _, fb in pairs(EspState.FallbackBoxes) do
+        if fb.gui then fb.gui.Enabled = false end
+    end
+end
+
+Players.PlayerRemoving:Connect(function(plr)
+    remove_player_esp(plr)
+end)
 
 local function get_gui_root()
     if type(gethui) == "function" then
@@ -246,6 +498,304 @@ local function create_placeholder_card(parent, titleText, descText, tagText, ord
     return card
 end
 
+local function build_box_esp_module(parentPage, orderIndex)
+    -- Карточка Box ESP с кнопкой Настроек (шестеренка/CFG) и переключателем ON/OFF
+    local card = Instance.new("Frame")
+    card.Name = "BoxEspCard"
+    card.LayoutOrder = orderIndex or 2
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parentPage
+    add_corner(card, 8)
+    local cardStroke = add_stroke(card, Theme.Border, 1, 0.35)
+
+    local colorDot = Instance.new("Frame")
+    colorDot.Name = "ColorPreview"
+    colorDot.Size = UDim2.new(0, 10, 0, 10)
+    colorDot.Position = UDim2.new(0, 12, 0, 15)
+    colorDot.BackgroundColor3 = EspState.BoxColor
+    colorDot.BorderSizePixel = 0
+    colorDot.Parent = card
+    add_corner(colorDot, 5)
+    add_stroke(colorDot, Color3.fromRGB(255, 255, 255), 1, 0.4)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -165, 0, 18)
+    title.Position = UDim2.new(0, 28, 0, 10)
+    title.BackgroundTransparency = 1
+    title.Text = "Box ESP"
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -165, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 33)
+    desc.BackgroundTransparency = 1
+    desc.Text = "2D рамка только на соперников (тиммейты скрыты)"
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    -- Кнопка настроек цвета рядом с переключателем
+    local cfgBtn = Instance.new("TextButton")
+    cfgBtn.Name = "ColorSettingsBtn"
+    cfgBtn.Size = UDim2.new(0, 56, 0, 28)
+    cfgBtn.Position = UDim2.new(1, -138, 0.5, -14)
+    cfgBtn.BackgroundColor3 = Color3.fromRGB(26, 33, 46)
+    cfgBtn.Text = "ЦВЕТ"
+    cfgBtn.TextColor3 = Theme.TextPrimary
+    cfgBtn.Font = Enum.Font.GothamBold
+    cfgBtn.TextSize = 10
+    cfgBtn.BorderSizePixel = 0
+    cfgBtn.AutoButtonColor = false
+    cfgBtn.Parent = card
+    add_corner(cfgBtn, 6)
+    local cfgStroke = add_stroke(cfgBtn, Theme.Border, 1, 0.25)
+
+    -- Переключатель Box ESP
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "BoxEspToggle"
+    toggleBtn.Size = UDim2.new(0, 66, 0, 28)
+    toggleBtn.Position = UDim2.new(1, -76, 0.5, -14)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Theme.TextMuted
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = card
+    add_corner(toggleBtn, 6)
+    local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
+
+    -- Панель настроек цвета (раскрывается по кнопке ЦВЕТ)
+    local settingsPanel = Instance.new("Frame")
+    settingsPanel.Name = "BoxEspSettingsPanel"
+    settingsPanel.LayoutOrder = (orderIndex or 2) + 1
+    settingsPanel.Size = UDim2.new(1, 0, 0, 148)
+    settingsPanel.BackgroundColor3 = Color3.fromRGB(16, 20, 29)
+    settingsPanel.BorderSizePixel = 0
+    settingsPanel.Visible = EspState.SettingsOpen
+    settingsPanel.Parent = parentPage
+    add_corner(settingsPanel, 8)
+    add_stroke(settingsPanel, Theme.Border, 1, 0.25)
+    add_padding(settingsPanel, 10, 12, 10, 12)
+
+    local panelTitle = Instance.new("TextLabel")
+    panelTitle.Size = UDim2.new(1, -75, 0, 16)
+    panelTitle.Position = UDim2.new(0, 0, 0, 0)
+    panelTitle.BackgroundTransparency = 1
+    panelTitle.Text = "НАСТРОЙКА ЦВЕТА BOX ESP"
+    panelTitle.TextColor3 = Theme.TextPrimary
+    panelTitle.Font = Enum.Font.GothamBold
+    panelTitle.TextSize = 11
+    panelTitle.TextXAlignment = Enum.TextXAlignment.Left
+    panelTitle.Parent = settingsPanel
+
+    local hexBadge = Instance.new("TextLabel")
+    hexBadge.Size = UDim2.new(0, 74, 0, 16)
+    hexBadge.Position = UDim2.new(1, -74, 0, 0)
+    hexBadge.BackgroundTransparency = 1
+    hexBadge.Text = "#22C55E"
+    hexBadge.TextColor3 = EspState.BoxColor
+    hexBadge.Font = Enum.Font.Code
+    hexBadge.TextSize = 11
+    hexBadge.TextXAlignment = Enum.TextXAlignment.Right
+    hexBadge.Parent = settingsPanel
+
+    -- Ряд готовых пресетов цвета
+    local presetsRow = Instance.new("Frame")
+    presetsRow.Size = UDim2.new(1, 0, 0, 26)
+    presetsRow.Position = UDim2.new(0, 0, 0, 22)
+    presetsRow.BackgroundTransparency = 1
+    presetsRow.Parent = settingsPanel
+
+    local pLayout = Instance.new("UIListLayout")
+    pLayout.FillDirection = Enum.FillDirection.Horizontal
+    pLayout.Padding = UDim.new(0, 6)
+    pLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    pLayout.Parent = presetsRow
+
+    local sliderSetters = {}
+
+    local function apply_box_color(newColor, skipSliders)
+        EspState.BoxColor = newColor
+        colorDot.BackgroundColor3 = newColor
+        hexBadge.TextColor3 = newColor
+        local r = math.floor(newColor.R * 255 + 0.5)
+        local g = math.floor(newColor.G * 255 + 0.5)
+        local b = math.floor(newColor.B * 255 + 0.5)
+        hexBadge.Text = string.format("#%02X%02X%02X", r, g, b)
+
+        if not skipSliders then
+            if sliderSetters.R then sliderSetters.R(r) end
+            if sliderSetters.G then sliderSetters.G(g) end
+            if sliderSetters.B then sliderSetters.B(b) end
+        end
+    end
+
+    for _, preset in ipairs(ColorPresets) do
+        local pBtn = Instance.new("TextButton")
+        pBtn.Size = UDim2.new(0, 48, 0, 22)
+        pBtn.BackgroundColor3 = preset.color
+        pBtn.Text = preset.name
+        pBtn.TextColor3 = (preset.name == "White") and Color3.fromRGB(15, 23, 42) or Color3.fromRGB(255, 255, 255)
+        pBtn.Font = Enum.Font.GothamBold
+        pBtn.TextSize = 9
+        pBtn.BorderSizePixel = 0
+        pBtn.AutoButtonColor = false
+        pBtn.Parent = presetsRow
+        add_corner(pBtn, 5)
+        add_stroke(pBtn, Color3.fromRGB(0, 0, 0), 1, 0.45)
+
+        pBtn.MouseButton1Click:Connect(function()
+            apply_box_color(preset.color, false)
+        end)
+    end
+
+    -- Слайдеры R / G / B для точного подбора любого цвета на свой вкус
+    local rgbState = {
+        R = math.floor(EspState.BoxColor.R * 255 + 0.5),
+        G = math.floor(EspState.BoxColor.G * 255 + 0.5),
+        B = math.floor(EspState.BoxColor.B * 255 + 0.5),
+    }
+
+    local channels = {
+        { key = "R", label = "R", barColor = Color3.fromRGB(239, 68, 68), y = 56 },
+        { key = "G", label = "G", barColor = Color3.fromRGB(34, 197, 94), y = 82 },
+        { key = "B", label = "B", barColor = Color3.fromRGB(59, 130, 246), y = 108 },
+    }
+
+    for _, ch in ipairs(channels) do
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, 20)
+        row.Position = UDim2.new(0, 0, 0, ch.y)
+        row.BackgroundTransparency = 1
+        row.Parent = settingsPanel
+
+        local chLbl = Instance.new("TextLabel")
+        chLbl.Size = UDim2.new(0, 16, 1, 0)
+        chLbl.BackgroundTransparency = 1
+        chLbl.Text = ch.label
+        chLbl.TextColor3 = ch.barColor
+        chLbl.Font = Enum.Font.GothamBold
+        chLbl.TextSize = 10
+        chLbl.TextXAlignment = Enum.TextXAlignment.Left
+        chLbl.Parent = row
+
+        local valLbl = Instance.new("TextLabel")
+        valLbl.Size = UDim2.new(0, 30, 1, 0)
+        valLbl.Position = UDim2.new(1, -30, 0, 0)
+        valLbl.BackgroundTransparency = 1
+        valLbl.Text = tostring(rgbState[ch.key])
+        valLbl.TextColor3 = Theme.TextMuted
+        valLbl.Font = Enum.Font.Code
+        valLbl.TextSize = 10
+        valLbl.TextXAlignment = Enum.TextXAlignment.Right
+        valLbl.Parent = row
+
+        local track = Instance.new("TextButton")
+        track.Size = UDim2.new(1, -54, 0, 10)
+        track.Position = UDim2.new(0, 20, 0.5, -5)
+        track.BackgroundColor3 = Color3.fromRGB(27, 34, 48)
+        track.Text = ""
+        track.BorderSizePixel = 0
+        track.AutoButtonColor = false
+        track.Parent = row
+        add_corner(track, 5)
+
+        local fill = Instance.new("Frame")
+        fill.Size = UDim2.new(rgbState[ch.key] / 255, 0, 1, 0)
+        fill.BackgroundColor3 = ch.barColor
+        fill.BorderSizePixel = 0
+        fill.Parent = track
+        add_corner(fill, 5)
+
+        local function set_channel_val(v)
+            v = math.clamp(math.floor(v + 0.5), 0, 255)
+            rgbState[ch.key] = v
+            valLbl.Text = tostring(v)
+            fill.Size = UDim2.new(v / 255, 0, 1, 0)
+        end
+
+        sliderSetters[ch.key] = set_channel_val
+
+        local sliding = false
+        local function update_from_x(screenX)
+            local rel = math.clamp((screenX - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+            set_channel_val(rel * 255)
+            apply_box_color(Color3.fromRGB(rgbState.R, rgbState.G, rgbState.B), true)
+        end
+
+        track.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                sliding = true
+                update_from_x(input.Position.X)
+            end
+        end)
+
+        UserInputService.InputChanged:Connect(function(input)
+            if not sliding then return end
+            if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+                update_from_x(input.Position.X)
+            end
+        end)
+
+        UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                sliding = false
+            end
+        end)
+    end
+
+    local function sync_toggle_visual()
+        if EspState.BoxEnabled then
+            toggleBtn.Text = "ON"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(20, 68, 38) }, 0.14)
+            toggleBtn.TextColor3 = Theme.Success
+            toggleStroke.Color = Theme.Success
+            cardStroke.Color = Theme.Success
+            cardStroke.Transparency = 0.35
+        else
+            toggleBtn.Text = "OFF"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(28, 35, 48) }, 0.14)
+            toggleBtn.TextColor3 = Theme.TextMuted
+            toggleStroke.Color = Theme.Border
+            cardStroke.Color = Theme.Border
+            cardStroke.Transparency = 0.35
+        end
+    end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        EspState.BoxEnabled = not EspState.BoxEnabled
+        sync_toggle_visual()
+        if EspState.BoxEnabled then
+            start_esp_loop()
+        else
+            stop_esp_loop()
+        end
+    end)
+
+    cfgBtn.MouseButton1Click:Connect(function()
+        EspState.SettingsOpen = not EspState.SettingsOpen
+        settingsPanel.Visible = EspState.SettingsOpen
+        tween_props(cfgBtn, {
+            BackgroundColor3 = EspState.SettingsOpen and Theme.AccentSoft or Color3.fromRGB(26, 33, 46),
+        }, 0.14)
+        cfgBtn.TextColor3 = EspState.SettingsOpen and Theme.Accent or Theme.TextPrimary
+        cfgStroke.Color = EspState.SettingsOpen and Theme.Accent or Theme.Border
+    end)
+
+    sync_toggle_visual()
+    return card
+end
+
 local function build_main_window(rootGui)
     local main = Instance.new("Frame")
     main.Name = "BloxStrikeHub"
@@ -264,7 +814,7 @@ local function build_main_window(rootGui)
     uiScale.Parent = main
 
     local function sync_scale()
-        local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+        local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
         local sx = (vp.X - 36) / 560
         local sy = (vp.Y - 36) / 340
         local targetScale = math.clamp(math.min(sx, sy, 1.0), 0.62, 1.0)
@@ -272,8 +822,8 @@ local function build_main_window(rootGui)
     end
 
     sync_scale()
-    if workspace.CurrentCamera then
-        workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(sync_scale)
+    if Workspace.CurrentCamera then
+        Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(sync_scale)
     end
 
     local topbar = Instance.new("Frame")
@@ -322,8 +872,8 @@ local function build_main_window(rootGui)
     tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
     tagLayout.Parent = tagHolder
 
-    create_badge(tagHolder, "UI BASE", Theme.AccentSoft, Theme.Accent)
-    create_badge(tagHolder, "MOBILE", Color3.fromRGB(18, 46, 32), Theme.Success)
+    create_badge(tagHolder, "ESP v1", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "ENEMY ONLY", Color3.fromRGB(18, 46, 32), Theme.Success)
 
     local minBtn = Instance.new("TextButton")
     minBtn.Name = "MinimizeBtn"
@@ -393,8 +943,8 @@ local function build_main_window(rootGui)
     pagesHost.Parent = contentWrap
 
     local tabs = {
+        { id = "ESP", label = "ESP", sub = "Подсветка соперников, боксы и настройка цвета" },
         { id = "COMBAT", label = "Combat", sub = "Стрельба, аим и помощь при наведении" },
-        { id = "VISUALS", label = "Visuals", sub = "ESP игроков, тиммейтов, бомбы и дропа" },
         { id = "MOVEMENT", label = "Movement", sub = "Передвижение, распрыжка и контроль физики" },
         { id = "WEAPON", label = "Weapon", sub = "Отдача, разброс, скорострельность и поведение оружия" },
         { id = "MISC", label = "Misc", sub = "Утилиты матча, интерфейс и настройки меню" },
@@ -485,13 +1035,18 @@ local function build_main_window(rootGui)
         pLayout.Parent = page
 
         create_section_header(page, string.upper(tabInfo.label) .. " MODULE", tabInfo.sub, 1)
-        create_placeholder_card(
-            page,
-            "Слот под функции (" .. tabInfo.label .. ")",
-            "Каркас вкладки готов. Укажи, какие модули добавить сюда дальше.",
-            "SLOT",
-            2
-        )
+
+        if tabInfo.id == "ESP" then
+            build_box_esp_module(page, 2)
+        else
+            create_placeholder_card(
+                page,
+                "Слот под функции (" .. tabInfo.label .. ")",
+                "Каркас вкладки готов. Укажи, какие модули добавить сюда дальше.",
+                "SLOT",
+                2
+            )
+        end
 
         pages[tabInfo.id] = page
 
@@ -536,6 +1091,7 @@ local function build_main_window(rootGui)
     end)
 
     closeBtn.MouseButton1Click:Connect(function()
+        cleanup_esp_storage()
         if MenuState.Gui then
             MenuState.Gui:Destroy()
             MenuState.Gui = nil
@@ -547,6 +1103,8 @@ local function build_main_window(rootGui)
 end
 
 local function mount_blox_strike_menu()
+    cleanup_esp_storage()
+
     local parent, parentName = get_gui_root()
     if not parent then
         warn("[BLOX STRIKE UI] Не удалось найти родителя для GUI")
