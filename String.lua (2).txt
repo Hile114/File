@@ -34,13 +34,17 @@ local ColorPresets = {
 local EspState = {
     BoxEnabled = false,
     DistanceEnabled = false,
+    TracersEnabled = false,
     BoxColor = Color3.fromRGB(34, 197, 94),
     EnemyOnly = true,
     SettingsOpen = false,
     RenderConn = nil,
-    Drawings = {},
+    BoxDrawings = {},
+    DistDrawings = {},
+    TracerDrawings = {},
     FallbackBoxes = {},
-    LastKnownPos = {},
+    FallbackDists = {},
+    SmoothedBoxes = {},
 }
 
 local MenuState = {
@@ -61,19 +65,48 @@ local function copy_to_clipboard(text)
     return ok and true or false
 end
 
-local function clear_visual_objects()
-    for _, pack in pairs(EspState.Drawings) do
+local function clear_box_visuals()
+    for _, pack in pairs(EspState.BoxDrawings) do
         if pack.box then pcall(function() pack.box:Remove() end) end
         if pack.outline then pcall(function() pack.outline:Remove() end) end
-        if pack.distText then pcall(function() pack.distText:Remove() end) end
     end
-    EspState.Drawings = {}
+    EspState.BoxDrawings = {}
 
     for _, fb in pairs(EspState.FallbackBoxes) do
         if fb.gui then pcall(function() fb.gui:Destroy() end) end
     end
     EspState.FallbackBoxes = {}
-    EspState.LastKnownPos = {}
+    EspState.SmoothedBoxes = {}
+end
+
+local function clear_dist_visuals()
+    for _, dPack in pairs(EspState.DistDrawings) do
+        if dPack.text then pcall(function() dPack.text:Remove() end) end
+    end
+    EspState.DistDrawings = {}
+
+    for _, dfb in pairs(EspState.FallbackDists) do
+        if dfb.gui then pcall(function() dfb.gui:Destroy() end) end
+    end
+    EspState.FallbackDists = {}
+end
+
+local function clear_tracer_visuals()
+    for _, tPack in pairs(EspState.TracerDrawings) do
+        if tPack.line then pcall(function() tPack.line:Remove() end) end
+        if tPack.outline then pcall(function() tPack.outline:Remove() end) end
+    end
+    EspState.TracerDrawings = {}
+end
+
+local function cleanup_esp_storage()
+    if EspState.RenderConn then
+        EspState.RenderConn:Disconnect()
+        EspState.RenderConn = nil
+    end
+    clear_box_visuals()
+    clear_dist_visuals()
+    clear_tracer_visuals()
 end
 
 local function normalize_team_value(val)
@@ -225,13 +258,12 @@ local function is_player_dead(plr, model)
     return false
 end
 
-local function get_model_parts_and_alive(plr, model, key)
+local function get_model_parts_and_alive(plr, model)
     if not plr then
         return nil, nil, false, nil
     end
 
     if is_player_dead(plr, model) then
-        EspState.LastKnownPos[key] = nil
         return nil, nil, false, nil
     end
 
@@ -247,13 +279,11 @@ local function get_model_parts_and_alive(plr, model, key)
         end
 
         if root and root:IsA("BasePart") then
-            EspState.LastKnownPos[key] = { pos = root.Position, time = os.clock() }
             return root, head, true, nil
         end
 
         local okPiv, piv = pcall(function() return model:GetPivot() end)
         if okPiv and typeof(piv) == "CFrame" and piv.Position.Magnitude > 0.1 then
-            EspState.LastKnownPos[key] = { pos = piv.Position, time = os.clock() }
             return nil, head, true, piv.Position
         end
     end
@@ -261,11 +291,6 @@ local function get_model_parts_and_alive(plr, model, key)
     local spawnPos = estimate_pos_from_spawn_attr(plr)
     if spawnPos then
         return nil, nil, true, spawnPos
-    end
-
-    local cached = EspState.LastKnownPos[key]
-    if cached and (os.clock() - cached.time) <= 2.5 then
-        return nil, nil, true, cached.pos
     end
 
     return nil, nil, false, nil
@@ -287,8 +312,8 @@ end
 
 local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "function") and type(Drawing.new) == "function"
 
-local function get_or_create_drawing_box(key)
-    local pack = EspState.Drawings[key]
+local function get_or_create_box_drawing(key)
+    local pack = EspState.BoxDrawings[key]
     if pack then return pack end
 
     local outline = Drawing.new("Square")
@@ -305,31 +330,54 @@ local function get_or_create_drawing_box(key)
     box.Transparency = 1
     box.Visible = false
 
-    local distText = Drawing.new("Text")
-    distText.Text = ""
-    distText.Size = 13
-    distText.Center = false
-    distText.Outline = true
-    distText.OutlineColor = Color3.fromRGB(0, 0, 0)
-    distText.Color = Color3.fromRGB(255, 255, 255)
-    distText.Transparency = 1
-    distText.Visible = false
-
-    pack = { box = box, outline = outline, distText = distText }
-    EspState.Drawings[key] = pack
+    pack = { box = box, outline = outline }
+    EspState.BoxDrawings[key] = pack
     return pack
 end
 
-local function update_fallback_billboard(key, root, distMeters, showBox, showDist)
-    local fb = EspState.FallbackBoxes[key]
-    if not showBox and not showDist then
-        if fb and fb.gui then
-            fb.gui.Enabled = false
-        end
-        return
-    end
+local function get_or_create_dist_drawing(key)
+    local dPack = EspState.DistDrawings[key]
+    if dPack then return dPack end
 
-    if not root then
+    local txt = Drawing.new("Text")
+    txt.Text = ""
+    txt.Size = 13
+    txt.Center = true
+    txt.Outline = true
+    txt.OutlineColor = Color3.fromRGB(0, 0, 0)
+    txt.Color = Color3.fromRGB(255, 255, 255)
+    txt.Transparency = 1
+    txt.Visible = false
+
+    dPack = { text = txt }
+    EspState.DistDrawings[key] = dPack
+    return dPack
+end
+
+local function get_or_create_tracer_drawing(key)
+    local tPack = EspState.TracerDrawings[key]
+    if tPack then return tPack end
+
+    local outline = Drawing.new("Line")
+    outline.Thickness = 3
+    outline.Color = Color3.fromRGB(0, 0, 0)
+    outline.Transparency = 0.75
+    outline.Visible = false
+
+    local line = Drawing.new("Line")
+    line.Thickness = 1.5
+    line.Color = EspState.BoxColor
+    line.Transparency = 1
+    line.Visible = false
+
+    tPack = { line = line, outline = outline }
+    EspState.TracerDrawings[key] = tPack
+    return tPack
+end
+
+local function update_fallback_box(key, root, show)
+    local fb = EspState.FallbackBoxes[key]
+    if not show or not root then
         if fb and fb.gui then
             fb.gui.Enabled = false
         end
@@ -370,105 +418,126 @@ local function update_fallback_billboard(key, root, distMeters, showBox, showDis
         innerStroke.Thickness = 1.5
         innerStroke.Parent = inner
 
-        local dLbl = Instance.new("TextLabel")
-        dLbl.Name = "DistSideLabel"
-        dLbl.Size = UDim2.new(0, 78, 0, 18)
-        dLbl.Position = UDim2.new(1, 4, 0, 2)
-        dLbl.BackgroundTransparency = 1
-        dLbl.Text = ""
-        dLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
-        dLbl.TextStrokeTransparency = 0.15
-        dLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-        dLbl.Font = Enum.Font.GothamBold
-        dLbl.TextSize = 11
-        dLbl.TextXAlignment = Enum.TextXAlignment.Left
-        dLbl.Parent = bg
-
-        fb = { gui = bg, boxFrame = frame, stroke = innerStroke, distLbl = dLbl }
+        fb = { gui = bg, stroke = innerStroke }
         EspState.FallbackBoxes[key] = fb
     end
 
-    fb.boxFrame.Visible = showBox
     fb.stroke.Color = EspState.BoxColor
-    fb.distLbl.Visible = showDist
-    if showDist and distMeters then
-        fb.distLbl.Text = string.format("%dm", math.floor(distMeters + 0.5))
-    end
     fb.gui.Enabled = true
 end
 
-local function hide_all_boxes()
-    for _, pack in pairs(EspState.Drawings) do
+local function update_fallback_dist(key, root, distMeters, show)
+    local dfb = EspState.FallbackDists[key]
+    if not show or not root or not distMeters then
+        if dfb and dfb.gui then
+            dfb.gui.Enabled = false
+        end
+        return
+    end
+
+    if not dfb or not dfb.gui or dfb.gui.Parent ~= root then
+        if dfb and dfb.gui then pcall(function() dfb.gui:Destroy() end) end
+        local bg = Instance.new("BillboardGui")
+        bg.Name = "BS_DistESP"
+        bg.Adornee = root
+        bg.Size = UDim2.new(3.0, 0, 1.2, 0)
+        bg.StudsOffset = Vector3.new(0, -3.4, 0)
+        bg.AlwaysOnTop = true
+        bg.Parent = root
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Name = "DistTag"
+        lbl.Size = UDim2.new(1, 0, 1, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = ""
+        lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+        lbl.TextStrokeTransparency = 0.15
+        lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 11
+        lbl.Parent = bg
+
+        dfb = { gui = bg, lbl = lbl }
+        EspState.FallbackDists[key] = dfb
+    end
+
+    dfb.lbl.Text = string.format("%dm", math.floor(distMeters + 0.5))
+    dfb.gui.Enabled = true
+end
+
+local function hide_box_visuals()
+    for _, pack in pairs(EspState.BoxDrawings) do
         if pack.box then pack.box.Visible = false end
         if pack.outline then pack.outline.Visible = false end
-        if pack.distText then pack.distText.Visible = false end
     end
     for _, fb in pairs(EspState.FallbackBoxes) do
         if fb.gui then fb.gui.Enabled = false end
     end
 end
 
--- Проекция 3D бокса по 8 углам чтобы рамка не терялась и не сжималась при движении/поворотах
-local function compute_projected_box(cam, centerWorld, head)
-    local topY = head and (head.Position.Y + 0.85) or (centerWorld.Y + 2.75)
-    local botY = centerWorld.Y - 3.05
-    local halfW = 1.45
-    local halfD = 1.45
-    local cx, cz = centerWorld.X, centerWorld.Z
-
-    local corners = {
-        Vector3.new(cx - halfW, topY, cz - halfD),
-        Vector3.new(cx + halfW, topY, cz - halfD),
-        Vector3.new(cx - halfW, topY, cz + halfD),
-        Vector3.new(cx + halfW, topY, cz + halfD),
-        Vector3.new(cx - halfW, botY, cz - halfD),
-        Vector3.new(cx + halfW, botY, cz - halfD),
-        Vector3.new(cx - halfW, botY, cz + halfD),
-        Vector3.new(cx + halfW, botY, cz + halfD),
-    }
-
-    local minX, minY = math.huge, math.huge
-    local maxX, maxY = -math.huge, -math.huge
-    local anyInFront = false
-
-    for _, pt in ipairs(corners) do
-        local screenPt, onScreen = cam:WorldToViewportPoint(pt)
-        if screenPt.Z > 0.05 then
-            anyInFront = true
-            if screenPt.X < minX then minX = screenPt.X end
-            if screenPt.Y < minY then minY = screenPt.Y end
-            if screenPt.X > maxX then maxX = screenPt.X end
-            if screenPt.Y > maxY then maxY = screenPt.Y end
-        elseif onScreen then
-            anyInFront = true
-        end
+local function hide_dist_visuals()
+    for _, dPack in pairs(EspState.DistDrawings) do
+        if dPack.text then dPack.text.Visible = false end
     end
+    for _, dfb in pairs(EspState.FallbackDists) do
+        if dfb.gui then dfb.gui.Enabled = false end
+    end
+end
 
-    if not anyInFront or minX == math.huge then
+local function hide_tracer_visuals()
+    for _, tPack in pairs(EspState.TracerDrawings) do
+        if tPack.line then tPack.line.Visible = false end
+        if tPack.outline then tPack.outline.Visible = false end
+    end
+end
+
+-- Проекция бокса по опорным точкам головы/корпуса/ног без раздувания при движении
+local function compute_stable_box(cam, centerWorld, head)
+    local topWorld = head and (head.Position + Vector3.new(0, 0.72, 0)) or (centerWorld + Vector3.new(0, 2.55, 0))
+    local botWorld = centerWorld - Vector3.new(0, 2.85, 0)
+
+    local top2D = cam:WorldToViewportPoint(topWorld)
+    local bot2D = cam:WorldToViewportPoint(botWorld)
+    local mid2D = cam:WorldToViewportPoint(centerWorld)
+
+    if mid2D.Z <= 0.1 then
         return nil
     end
 
-    local vp = cam.ViewportSize
-    minX = math.clamp(minX, -200, vp.X + 200)
-    maxX = math.clamp(maxX, -200, vp.X + 200)
-    minY = math.clamp(minY, -200, vp.Y + 200)
-    maxY = math.clamp(maxY, -200, vp.Y + 200)
+    local rawHeight = math.abs(bot2D.Y - top2D.Y)
+    if rawHeight < 8 then
+        rawHeight = math.clamp(420 / math.max(mid2D.Z, 1), 12, 260)
+    end
 
-    local width = math.max(maxX - minX, 12)
-    local height = math.max(maxY - minY, 16)
-    return minX, minY, width, height
+    local height = math.clamp(rawHeight, 12, 420)
+    local width = height * 0.56
+    local x = mid2D.X - width * 0.5
+    local y = top2D.Y
+
+    return x, y, width, height
 end
 
-local function step_box_esp()
+local function step_esp_features()
     local cam = Workspace.CurrentCamera
     if not cam then return end
-    if not EspState.BoxEnabled and not EspState.DistanceEnabled then
-        hide_all_boxes()
+
+    if not EspState.BoxEnabled then
+        hide_box_visuals()
+    end
+    if not EspState.DistanceEnabled then
+        hide_dist_visuals()
+    end
+    if not EspState.TracersEnabled then
+        hide_tracer_visuals()
+    end
+    if not EspState.BoxEnabled and not EspState.DistanceEnabled and not EspState.TracersEnabled then
         return
     end
 
     local activeKeys = {}
     local originPos = get_origin_position(cam)
+    local vp = cam.ViewportSize
+    local tracerStart = Vector2.new(vp.X * 0.5, vp.Y)
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
@@ -476,94 +545,142 @@ local function step_box_esp()
             activeKeys[key] = true
 
             local model = get_character_model(plr)
-            local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model, key)
+            local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model)
             local validTarget = alive and is_enemy_player(plr)
             local centerWorld = root and root.Position or fallbackPos
-            local distMeters = centerWorld and ((centerWorld - originPos).Magnitude * 0.28) or nil
+            local distMeters = (validTarget and centerWorld) and ((centerWorld - originPos).Magnitude * 0.28) or nil
 
-            if not HAS_DRAWING then
-                update_fallback_billboard(
-                    key,
-                    root,
-                    distMeters,
-                    validTarget and EspState.BoxEnabled,
-                    validTarget and EspState.DistanceEnabled
-                )
-            else
-                local pack = get_or_create_drawing_box(key)
-                if not validTarget or not centerWorld then
-                    pack.box.Visible = false
-                    pack.outline.Visible = false
-                    pack.distText.Visible = false
+            -- 1. Функция Box ESP (вкладка Esp)
+            if EspState.BoxEnabled then
+                if not HAS_DRAWING then
+                    update_fallback_box(key, root, validTarget and centerWorld ~= nil)
                 else
-                    local x, y, width, height = compute_projected_box(cam, centerWorld, head)
-                    if x and y and width and height then
-                        if EspState.BoxEnabled then
-                            pack.outline.Position = Vector2.new(x, y)
-                            pack.outline.Size = Vector2.new(width, height)
-                            pack.outline.Visible = true
-
-                            pack.box.Position = Vector2.new(x, y)
-                            pack.box.Size = Vector2.new(width, height)
-                            pack.box.Color = EspState.BoxColor
-                            pack.box.Visible = true
-                        else
-                            pack.box.Visible = false
-                            pack.outline.Visible = false
-                        end
-
-                        if EspState.DistanceEnabled and distMeters then
-                            pack.distText.Text = string.format("%dm", math.floor(distMeters + 0.5))
-                            pack.distText.Color = EspState.BoxColor
-                            pack.distText.Position = Vector2.new(x + width + 5, y + 1)
-                            pack.distText.Visible = true
-                        else
-                            pack.distText.Visible = false
-                        end
-                    else
+                    local pack = get_or_create_box_drawing(key)
+                    if not validTarget or not centerWorld then
                         pack.box.Visible = false
                         pack.outline.Visible = false
-                        pack.distText.Visible = false
+                        EspState.SmoothedBoxes[key] = nil
+                    else
+                        local tx, ty, tw, th = compute_stable_box(cam, centerWorld, head)
+                        if not tx then
+                            pack.box.Visible = false
+                            pack.outline.Visible = false
+                            EspState.SmoothedBoxes[key] = nil
+                        else
+                            local prev = EspState.SmoothedBoxes[key]
+                            local alpha = 0.65
+                            local sx = prev and (prev.x + (tx - prev.x) * alpha) or tx
+                            local sy = prev and (prev.y + (ty - prev.y) * alpha) or ty
+                            local sw = prev and (prev.w + (tw - prev.w) * alpha) or tw
+                            local sh = prev and (prev.h + (th - prev.h) * alpha) or th
+                            EspState.SmoothedBoxes[key] = { x = sx, y = sy, w = sw, h = sh }
+
+                            pack.outline.Position = Vector2.new(sx, sy)
+                            pack.outline.Size = Vector2.new(sw, sh)
+                            pack.outline.Visible = true
+
+                            pack.box.Position = Vector2.new(sx, sy)
+                            pack.box.Size = Vector2.new(sw, sh)
+                            pack.box.Color = EspState.BoxColor
+                            pack.box.Visible = true
+                        end
+                    end
+                end
+            end
+
+            -- 2. Функция Tracers (вкладка Esp, рядом с Box ESP)
+            if EspState.TracersEnabled and HAS_DRAWING then
+                local tPack = get_or_create_tracer_drawing(key)
+                if not validTarget or not centerWorld then
+                    tPack.line.Visible = false
+                    tPack.outline.Visible = false
+                else
+                    local footScreen = cam:WorldToViewportPoint(centerWorld - Vector3.new(0, 2.85, 0))
+                    if footScreen.Z > 0.1 then
+                        local endPt = Vector2.new(footScreen.X, footScreen.Y)
+                        tPack.outline.From = tracerStart
+                        tPack.outline.To = endPt
+                        tPack.outline.Visible = true
+
+                        tPack.line.From = tracerStart
+                        tPack.line.To = endPt
+                        tPack.line.Color = EspState.BoxColor
+                        tPack.line.Visible = true
+                    else
+                        tPack.line.Visible = false
+                        tPack.outline.Visible = false
+                    end
+                end
+            end
+
+            -- 3. Отдельная функция Distance (вкладка Combat, сама по себе)
+            if EspState.DistanceEnabled then
+                if not HAS_DRAWING then
+                    update_fallback_dist(key, root, distMeters, validTarget and distMeters ~= nil)
+                else
+                    local dPack = get_or_create_dist_drawing(key)
+                    if not validTarget or not centerWorld or not distMeters then
+                        dPack.text.Visible = false
+                    else
+                        local footScreen = cam:WorldToViewportPoint(centerWorld - Vector3.new(0, 2.85, 0))
+                        if footScreen.Z > 0.1 then
+                            dPack.text.Text = string.format("%dm", math.floor(distMeters + 0.5))
+                            dPack.text.Position = Vector2.new(footScreen.X, footScreen.Y + 4)
+                            dPack.text.Visible = true
+                        else
+                            dPack.text.Visible = false
+                        end
                     end
                 end
             end
         end
     end
 
-    for key, pack in pairs(EspState.Drawings) do
-        if not activeKeys[key] then
+    for key, pack in pairs(EspState.BoxDrawings) do
+        if not activeKeys[key] or not EspState.BoxEnabled then
             if pack.box then pack.box.Visible = false end
             if pack.outline then pack.outline.Visible = false end
-            if pack.distText then pack.distText.Visible = false end
         end
     end
     for key, fb in pairs(EspState.FallbackBoxes) do
-        if not activeKeys[key] and fb.gui then
+        if (not activeKeys[key] or not EspState.BoxEnabled) and fb.gui then
             fb.gui.Enabled = false
+        end
+    end
+
+    for key, tPack in pairs(EspState.TracerDrawings) do
+        if not activeKeys[key] or not EspState.TracersEnabled then
+            if tPack.line then tPack.line.Visible = false end
+            if tPack.outline then tPack.outline.Visible = false end
+        end
+    end
+
+    for key, dPack in pairs(EspState.DistDrawings) do
+        if not activeKeys[key] or not EspState.DistanceEnabled then
+            if dPack.text then dPack.text.Visible = false end
+        end
+    end
+    for key, dfb in pairs(EspState.FallbackDists) do
+        if (not activeKeys[key] or not EspState.DistanceEnabled) and dfb.gui then
+            dfb.gui.Enabled = false
         end
     end
 end
 
 local function sync_esp_loop()
-    if EspState.BoxEnabled or EspState.DistanceEnabled then
+    if EspState.BoxEnabled or EspState.DistanceEnabled or EspState.TracersEnabled then
         if not EspState.RenderConn then
-            EspState.RenderConn = RunService.RenderStepped:Connect(step_box_esp)
+            EspState.RenderConn = RunService.RenderStepped:Connect(step_esp_features)
         end
     else
         if EspState.RenderConn then
             EspState.RenderConn:Disconnect()
             EspState.RenderConn = nil
         end
-        hide_all_boxes()
+        hide_box_visuals()
+        hide_dist_visuals()
+        hide_tracer_visuals()
     end
-end
-
-local function cleanup_esp_storage()
-    if EspState.RenderConn then
-        EspState.RenderConn:Disconnect()
-        EspState.RenderConn = nil
-    end
-    clear_visual_objects()
 end
 
 local function get_gui_root()
@@ -812,7 +929,7 @@ local function build_distance_module(parentPage, orderIndex)
     desc.Size = UDim2.new(1, -100, 0, 16)
     desc.Position = UDim2.new(0, 12, 0, 33)
     desc.BackgroundTransparency = 1
-    desc.Text = "Живая дистанция в метрах рядом с соперниками"
+    desc.Text = "Отдельная функция: дистанция в метрах до врагов"
     desc.TextColor3 = Theme.TextMuted
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 10
@@ -862,6 +979,82 @@ local function build_distance_module(parentPage, orderIndex)
     return card
 end
 
+local function build_tracers_module(parentPage, orderIndex)
+    local card = Instance.new("Frame")
+    card.Name = "TracersEspCard"
+    card.LayoutOrder = orderIndex or 4
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parentPage
+    add_corner(card, 8)
+    local cardStroke = add_stroke(card, Theme.Border, 1, 0.35)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -100, 0, 18)
+    title.Position = UDim2.new(0, 12, 0, 10)
+    title.BackgroundTransparency = 1
+    title.Text = "Tracers"
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -100, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 33)
+    desc.BackgroundTransparency = 1
+    desc.Text = "Линии до соперников в разделе ESP"
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "TracersToggle"
+    toggleBtn.Size = UDim2.new(0, 66, 0, 28)
+    toggleBtn.Position = UDim2.new(1, -76, 0.5, -14)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Theme.TextMuted
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = card
+    add_corner(toggleBtn, 6)
+    local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
+
+    local function sync_tracer_visual()
+        if EspState.TracersEnabled then
+            toggleBtn.Text = "ON"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(20, 68, 38) }, 0.14)
+            toggleBtn.TextColor3 = Theme.Success
+            toggleStroke.Color = Theme.Success
+            cardStroke.Color = Theme.Success
+            cardStroke.Transparency = 0.35
+        else
+            toggleBtn.Text = "OFF"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(28, 35, 48) }, 0.14)
+            toggleBtn.TextColor3 = Theme.TextMuted
+            toggleStroke.Color = Theme.Border
+            cardStroke.Color = Theme.Border
+            cardStroke.Transparency = 0.35
+        end
+    end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        EspState.TracersEnabled = not EspState.TracersEnabled
+        sync_tracer_visual()
+        sync_esp_loop()
+    end)
+
+    sync_tracer_visual()
+    return card
+end
+
 local function build_box_esp_module(parentPage, orderIndex)
     local card = Instance.new("Frame")
     card.Name = "BoxEspCard"
@@ -898,7 +1091,7 @@ local function build_box_esp_module(parentPage, orderIndex)
     desc.Size = UDim2.new(1, -165, 0, 16)
     desc.Position = UDim2.new(0, 12, 0, 33)
     desc.BackgroundTransparency = 1
-    desc.Text = "Устойчивая 2D рамка по соперникам (Characters + PVS)"
+    desc.Text = "2D рамка без смешивания с Distance"
     desc.TextColor3 = Theme.TextMuted
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 10
@@ -1226,7 +1419,7 @@ local function build_main_window(rootGui)
     tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
     tagLayout.Parent = tagHolder
 
-    create_badge(tagHolder, "ESP v3.3", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "ESP v3.5", Theme.AccentSoft, Theme.Accent)
     create_badge(tagHolder, "ENEMY ONLY", Color3.fromRGB(18, 46, 32), Theme.Success)
 
     local minBtn = Instance.new("TextButton")
@@ -1292,8 +1485,8 @@ local function build_main_window(rootGui)
     pagesHost.Parent = contentWrap
 
     local tabs = {
-        { id = "ESP", label = "Esp", future = false, sub = "Устойчивый 2D Box ESP по соперникам и цвет" },
-        { id = "COMBAT", label = "Combat", future = false, sub = "Живая дистанция в метрах до соперников" },
+        { id = "ESP", label = "Esp", future = false, sub = "Box ESP и Tracers" },
+        { id = "COMBAT", label = "Combat", future = false, sub = "Отдельная функция Distance (без Box)" },
         { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
         { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
         { id = "MISC", label = "Misc", future = true, sub = "Раздел в разработке" },
@@ -1406,6 +1599,7 @@ local function build_main_window(rootGui)
 
         if tabInfo.id == "ESP" then
             build_box_esp_module(page, 2)
+            build_tracers_module(page, 4)
         elseif tabInfo.id == "COMBAT" then
             build_distance_module(page, 2)
         else
