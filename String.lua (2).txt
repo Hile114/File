@@ -36,8 +36,8 @@ local EspState = {
     EnemyOnly = true,
     SettingsOpen = false,
     RenderConn = nil,
-    Drawings = {}, -- [Player] = { box = Drawing, outline = Drawing }
-    FallbackBoxes = {}, -- [Player] = { gui = BillboardGui, stroke = UIStroke }
+    Drawings = {}, -- [key] = { box = Drawing, outline = Drawing }
+    FallbackBoxes = {}, -- [key] = { gui = BillboardGui, stroke = UIStroke }
 }
 
 local MenuState = {
@@ -46,11 +46,19 @@ local MenuState = {
     Gui = nil,
 }
 
-local function cleanup_esp_storage()
-    if EspState.RenderConn then
-        EspState.RenderConn:Disconnect()
-        EspState.RenderConn = nil
+local function copy_to_clipboard(text)
+    if type(text) ~= "string" then return false end
+    local ok = false
+    if type(setclipboard) == "function" then
+        ok = pcall(setclipboard, text)
     end
+    if not ok and type(toclipboard) == "function" then
+        ok = pcall(toclipboard, text)
+    end
+    return ok and true or false
+end
+
+local function clear_visual_objects()
     for _, pack in pairs(EspState.Drawings) do
         if pack.box then pcall(function() pack.box:Remove() end) end
         if pack.outline then pcall(function() pack.outline:Remove() end) end
@@ -63,6 +71,55 @@ local function cleanup_esp_storage()
     EspState.FallbackBoxes = {}
 end
 
+local function cleanup_esp_storage()
+    if EspState.RenderConn then
+        EspState.RenderConn:Disconnect()
+        EspState.RenderConn = nil
+    end
+    clear_visual_objects()
+end
+
+local function normalize_team_value(val)
+    if val == nil then return nil end
+    if typeof(val) == "BrickColor" then
+        return string.lower(val.Name)
+    end
+    if typeof(val) == "Team" then
+        return string.lower(val.Name)
+    end
+    return string.lower(tostring(val))
+end
+
+local function get_player_team(plr)
+    if not plr then return nil end
+
+    -- В Blox Strike команда часто хранится в атрибуте Team ("Counter-Terrorists", "Terrorists" и т.д.)
+    local attrKeys = { "Team", "TeamId", "Side", "Faction", "Squad" }
+    for _, key in ipairs(attrKeys) do
+        local a = plr:GetAttribute(key)
+        if a ~= nil and tostring(a) ~= "" then
+            return normalize_team_value(a)
+        end
+    end
+
+    if plr.Team ~= nil then
+        return normalize_team_value(plr.Team)
+    end
+
+    for _, key in ipairs(attrKeys) do
+        local v = plr:FindFirstChild(key)
+        if v and v:IsA("ValueBase") and v.Value ~= nil and tostring(v.Value) ~= "" then
+            return normalize_team_value(v.Value)
+        end
+    end
+
+    if plr.TeamColor ~= nil and not plr.Neutral then
+        return normalize_team_value(plr.TeamColor)
+    end
+
+    return nil
+end
+
 local function is_enemy_player(plr)
     if not plr or plr == LocalPlayer then
         return false
@@ -71,62 +128,83 @@ local function is_enemy_player(plr)
         return true
     end
 
-    -- 1. Стандартная проверка Team / TeamColor в Roblox
-    if LocalPlayer.Team ~= nil and plr.Team ~= nil then
-        if LocalPlayer.Team == plr.Team then
-            return false
-        end
-        return true
+    local myTeam = get_player_team(LocalPlayer)
+    local plTeam = get_player_team(plr)
+
+    if myTeam and plTeam then
+        return myTeam ~= plTeam
     end
 
-    if LocalPlayer.TeamColor ~= nil and plr.TeamColor ~= nil and not LocalPlayer.Neutral and not plr.Neutral then
-        if LocalPlayer.TeamColor == plr.TeamColor then
-            return false
-        end
-        return true
-    end
-
-    -- 2. Проверка кастомных атрибутов команды (часто в шутерах типа Blox Strike)
-    local attrKeys = { "Team", "TeamId", "Side", "Faction", "Squad" }
-    for _, key in ipairs(attrKeys) do
-        local myAttr = LocalPlayer:GetAttribute(key)
-        local plAttr = plr:GetAttribute(key)
-        if myAttr ~= nil and plAttr ~= nil then
-            return myAttr ~= plAttr
-        end
-    end
-
-    -- 3. Проверка StringValue / IntValue / ObjectValue в папке игрока
-    for _, key in ipairs(attrKeys) do
-        local myVal = LocalPlayer:FindFirstChild(key)
-        local plVal = plr:FindFirstChild(key)
-        if myVal and plVal and myVal:IsA("ValueBase") and plVal:IsA("ValueBase") then
-            return myVal.Value ~= plVal.Value
-        end
-    end
-
-    -- Если команды не заданы (например, разминка / FFA), считаем соперником
     return true
+end
+
+local function get_character_model(plr)
+    if not plr then return nil end
+
+    -- Сначала проверяем Workspace.Characters по имени игрока
+    local charsFolder = Workspace:FindFirstChild("Characters")
+    if charsFolder then
+        local byName = charsFolder:FindFirstChild(plr.Name)
+        if byName and byName:IsA("Model") then
+            return byName
+        end
+        for _, child in ipairs(charsFolder:GetChildren()) do
+            if child:IsA("Model") and (child.Name == plr.Name or child:GetAttribute("UserId") == plr.UserId) then
+                return child
+            end
+        end
+    end
+
+    -- Запасной вариант — стандартный Player.Character
+    if plr.Character and plr.Character:IsA("Model") then
+        return plr.Character
+    end
+
+    return nil
+end
+
+local function get_model_parts_and_alive(model)
+    if not model or not model.Parent then
+        return nil, nil, false
+    end
+
+    local root = model:FindFirstChild("HumanoidRootPart")
+        or model:FindFirstChild("Torso")
+        or model:FindFirstChild("UpperTorso")
+        or model.PrimaryPart
+
+    if not root or not root:IsA("BasePart") then
+        return nil, nil, false
+    end
+
+    local head = model:FindFirstChild("Head")
+    if head and not head:IsA("BasePart") then
+        head = nil
+    end
+
+    -- В Blox Strike у моделей может не быть Humanoid (как показал сканер), проверяем атрибуты/значения HP если есть
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then
+        return nil, nil, false
+    end
+
+    local hpAttr = model:GetAttribute("Health") or model:GetAttribute("HP")
+    if type(hpAttr) == "number" and hpAttr <= 0 then
+        return nil, nil, false
+    end
+
+    local deadAttr = model:GetAttribute("IsDead") or model:GetAttribute("Dead")
+    if deadAttr == true then
+        return nil, nil, false
+    end
+
+    return root, head, true
 end
 
 local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "function") and type(Drawing.new) == "function"
 
-local function remove_player_esp(plr)
-    local pack = EspState.Drawings[plr]
-    if pack then
-        if pack.box then pcall(function() pack.box:Remove() end) end
-        if pack.outline then pcall(function() pack.outline:Remove() end) end
-        EspState.Drawings[plr] = nil
-    end
-    local fb = EspState.FallbackBoxes[plr]
-    if fb then
-        if fb.gui then pcall(function() fb.gui:Destroy() end) end
-        EspState.FallbackBoxes[plr] = nil
-    end
-end
-
-local function get_or_create_drawing_box(plr)
-    local pack = EspState.Drawings[plr]
+local function get_or_create_drawing_box(key)
+    local pack = EspState.Drawings[key]
     if pack then return pack end
 
     local outline = Drawing.new("Square")
@@ -144,13 +222,13 @@ local function get_or_create_drawing_box(plr)
     box.Visible = false
 
     pack = { box = box, outline = outline }
-    EspState.Drawings[plr] = pack
+    EspState.Drawings[key] = pack
     return pack
 end
 
-local function update_fallback_billboard(plr, char, root, show)
-    local fb = EspState.FallbackBoxes[plr]
-    if not show or not char or not root then
+local function update_fallback_billboard(key, root, show)
+    local fb = EspState.FallbackBoxes[key]
+    if not show or not root then
         if fb and fb.gui then
             fb.gui.Enabled = false
         end
@@ -191,36 +269,47 @@ local function update_fallback_billboard(plr, char, root, show)
         innerStroke.Parent = inner
 
         fb = { gui = bg, stroke = innerStroke }
-        EspState.FallbackBoxes[plr] = fb
+        EspState.FallbackBoxes[key] = fb
     end
 
     fb.stroke.Color = EspState.BoxColor
     fb.gui.Enabled = true
 end
 
+local function hide_all_boxes()
+    for _, pack in pairs(EspState.Drawings) do
+        if pack.box then pack.box.Visible = false end
+        if pack.outline then pack.outline.Visible = false end
+    end
+    for _, fb in pairs(EspState.FallbackBoxes) do
+        if fb.gui then fb.gui.Enabled = false end
+    end
+end
+
 local function step_box_esp()
     local cam = Workspace.CurrentCamera
     if not cam then return end
+    if not EspState.BoxEnabled then
+        hide_all_boxes()
+        return
+    end
+
+    local activeKeys = {}
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
-            local char = plr.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
-            local head = char and char:FindFirstChild("Head")
+            local key = plr.Name
+            activeKeys[key] = true
 
-            local validTarget = EspState.BoxEnabled
-                and char ~= nil
-                and root ~= nil
-                and hum ~= nil
-                and hum.Health > 0
-                and is_enemy_player(plr)
+            local model = get_character_model(plr)
+            local root, head, alive = get_model_parts_and_alive(model)
+            local validTarget = alive and is_enemy_player(plr)
 
             if not HAS_DRAWING then
-                update_fallback_billboard(plr, char, root, validTarget)
+                update_fallback_billboard(key, root, validTarget)
             else
-                local pack = get_or_create_drawing_box(plr)
-                if not validTarget then
+                local pack = get_or_create_drawing_box(key)
+                if not validTarget or not root then
                     pack.box.Visible = false
                     pack.outline.Visible = false
                 else
@@ -253,6 +342,19 @@ local function step_box_esp()
             end
         end
     end
+
+    -- Скрываем боксы игроков, которые вышли или умерли
+    for key, pack in pairs(EspState.Drawings) do
+        if not activeKeys[key] then
+            if pack.box then pack.box.Visible = false end
+            if pack.outline then pack.outline.Visible = false end
+        end
+    end
+    for key, fb in pairs(EspState.FallbackBoxes) do
+        if not activeKeys[key] and fb.gui then
+            fb.gui.Enabled = false
+        end
+    end
 end
 
 local function start_esp_loop()
@@ -265,18 +367,8 @@ local function stop_esp_loop()
         EspState.RenderConn:Disconnect()
         EspState.RenderConn = nil
     end
-    for _, pack in pairs(EspState.Drawings) do
-        if pack.box then pack.box.Visible = false end
-        if pack.outline then pack.outline.Visible = false end
-    end
-    for _, fb in pairs(EspState.FallbackBoxes) do
-        if fb.gui then fb.gui.Enabled = false end
-    end
+    hide_all_boxes()
 end
-
-Players.PlayerRemoving:Connect(function(plr)
-    remove_player_esp(plr)
-end)
 
 local function get_gui_root()
     if type(gethui) == "function" then
@@ -499,7 +591,6 @@ local function create_placeholder_card(parent, titleText, descText, tagText, ord
 end
 
 local function build_box_esp_module(parentPage, orderIndex)
-    -- Карточка Box ESP с кнопкой Настроек (шестеренка/CFG) и переключателем ON/OFF
     local card = Instance.new("Frame")
     card.Name = "BoxEspCard"
     card.LayoutOrder = orderIndex or 2
@@ -535,14 +626,13 @@ local function build_box_esp_module(parentPage, orderIndex)
     desc.Size = UDim2.new(1, -165, 0, 16)
     desc.Position = UDim2.new(0, 12, 0, 33)
     desc.BackgroundTransparency = 1
-    desc.Text = "2D рамка только на соперников (тиммейты скрыты)"
+    desc.Text = "2D рамка только на соперников (Workspace.Characters)"
     desc.TextColor3 = Theme.TextMuted
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 10
     desc.TextXAlignment = Enum.TextXAlignment.Left
     desc.Parent = card
 
-    -- Кнопка настроек цвета рядом с переключателем
     local cfgBtn = Instance.new("TextButton")
     cfgBtn.Name = "ColorSettingsBtn"
     cfgBtn.Size = UDim2.new(0, 56, 0, 28)
@@ -558,7 +648,6 @@ local function build_box_esp_module(parentPage, orderIndex)
     add_corner(cfgBtn, 6)
     local cfgStroke = add_stroke(cfgBtn, Theme.Border, 1, 0.25)
 
-    -- Переключатель Box ESP
     local toggleBtn = Instance.new("TextButton")
     toggleBtn.Name = "BoxEspToggle"
     toggleBtn.Size = UDim2.new(0, 66, 0, 28)
@@ -574,7 +663,6 @@ local function build_box_esp_module(parentPage, orderIndex)
     add_corner(toggleBtn, 6)
     local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
 
-    -- Панель настроек цвета (раскрывается по кнопке ЦВЕТ)
     local settingsPanel = Instance.new("Frame")
     settingsPanel.Name = "BoxEspSettingsPanel"
     settingsPanel.LayoutOrder = (orderIndex or 2) + 1
@@ -609,7 +697,6 @@ local function build_box_esp_module(parentPage, orderIndex)
     hexBadge.TextXAlignment = Enum.TextXAlignment.Right
     hexBadge.Parent = settingsPanel
 
-    -- Ряд готовых пресетов цвета
     local presetsRow = Instance.new("Frame")
     presetsRow.Size = UDim2.new(1, 0, 0, 26)
     presetsRow.Position = UDim2.new(0, 0, 0, 22)
@@ -659,7 +746,6 @@ local function build_box_esp_module(parentPage, orderIndex)
         end)
     end
 
-    -- Слайдеры R / G / B для точного подбора любого цвета на свой вкус
     local rgbState = {
         R = math.floor(EspState.BoxColor.R * 255 + 0.5),
         G = math.floor(EspState.BoxColor.G * 255 + 0.5),
@@ -872,7 +958,7 @@ local function build_main_window(rootGui)
     tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
     tagLayout.Parent = tagHolder
 
-    create_badge(tagHolder, "ESP v1", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "ESP v2", Theme.AccentSoft, Theme.Accent)
     create_badge(tagHolder, "ENEMY ONLY", Color3.fromRGB(18, 46, 32), Theme.Success)
 
     local minBtn = Instance.new("TextButton")
@@ -919,6 +1005,7 @@ local function build_main_window(rootGui)
     sidebar.Size = UDim2.new(0, 146, 1, 0)
     sidebar.BackgroundColor3 = Theme.BgSidebar
     sidebar.BorderSizePixel = 0
+    sidebar.ClipsDescendants = true
     sidebar.Parent = contentWrap
     add_padding(sidebar, 10, 8, 10, 8)
 
@@ -1126,7 +1213,10 @@ local function mount_blox_strike_menu()
 
     MenuState.Gui = sg
     build_main_window(sg)
-    print("[BLOX STRIKE UI] Загружено в " .. tostring(parentName))
+
+    local launchCmd = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Hile114/File/refs/heads/main/String.lua%20(2).txt?v=" .. tostring(os.clock())))()'
+    local copied = copy_to_clipboard(launchCmd)
+    print("[BLOX STRIKE UI] Загружено в " .. tostring(parentName) .. (copied and " | Строка запуска скопирована в буфер" or ""))
 end
 
 mount_blox_strike_menu()
