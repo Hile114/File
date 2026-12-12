@@ -39,7 +39,7 @@ local EspState = {
     OffscreenEnabled = false,
     AimBotEnabled = false,
     FovCircleEnabled = false,
-    FovRadius = 120,
+    FovRadius = 110,
     AimColor = Color3.fromRGB(245, 158, 11),
     AimSettingsOpen = false,
     BoxColor = Color3.fromRGB(34, 197, 94),
@@ -54,8 +54,6 @@ local EspState = {
     FovOutlineDrawing = nil,
     FovCircleDrawing = nil,
     FallbackBoxes = {},
-    FallbackFovGui = nil,
-    FallbackFovStroke = nil,
     SmoothedBoxes = {},
 }
 
@@ -64,34 +62,6 @@ local MenuState = {
     Minimized = false,
     Gui = nil,
 }
-
-local function safe_drawing(kind, props)
-    if type(Drawing) ~= "table" and type(Drawing) ~= "function" then
-        return nil
-    end
-    if type(Drawing.new) ~= "function" then
-        return nil
-    end
-    local ok, obj = pcall(Drawing.new, kind)
-    if not ok or not obj then
-        return nil
-    end
-    if type(props) == "table" then
-        for k, v in pairs(props) do
-            pcall(function()
-                obj[k] = v
-            end)
-        end
-    end
-    return obj
-end
-
-local function set_prop(obj, k, v)
-    if obj == nil then return end
-    pcall(function()
-        obj[k] = v
-    end)
-end
 
 local function copy_to_clipboard(text)
     if type(text) ~= "string" then return false end
@@ -119,29 +89,12 @@ local function clear_box_visuals()
     EspState.SmoothedBoxes = {}
 end
 
-local function hide_box_visuals()
-    for _, pack in pairs(EspState.BoxDrawings) do
-        set_prop(pack.box, "Visible", false)
-        set_prop(pack.outline, "Visible", false)
-    end
-    for _, fb in pairs(EspState.FallbackBoxes) do
-        if fb.gui then fb.gui.Enabled = false end
-    end
-end
-
 local function clear_tracer_visuals()
     for _, tPack in pairs(EspState.TracerDrawings) do
         if tPack.line then pcall(function() tPack.line:Remove() end) end
         if tPack.outline then pcall(function() tPack.outline:Remove() end) end
     end
     EspState.TracerDrawings = {}
-end
-
-local function hide_tracer_visuals()
-    for _, tPack in pairs(EspState.TracerDrawings) do
-        set_prop(tPack.line, "Visible", false)
-        set_prop(tPack.outline, "Visible", false)
-    end
 end
 
 local function clear_skeleton_visuals()
@@ -157,8 +110,8 @@ end
 local function hide_skeleton_visuals()
     for _, sList in pairs(EspState.SkeletonDrawings) do
         for _, seg in ipairs(sList) do
-            set_prop(seg.line, "Visible", false)
-            set_prop(seg.outline, "Visible", false)
+            if seg.line then seg.line.Visible = false end
+            if seg.outline then seg.outline.Visible = false end
         end
     end
 end
@@ -176,18 +129,18 @@ local function get_or_create_skeleton_segments(key, count)
     end
     sList = {}
     for i = 1, count do
-        local outline = safe_drawing("Line", {
-            Thickness = 3,
-            Color = Color3.fromRGB(0, 0, 0),
-            Transparency = 0.75,
-            Visible = false,
-        })
-        local line = safe_drawing("Line", {
-            Thickness = 1.5,
-            Color = EspState.BoxColor,
-            Transparency = 1,
-            Visible = false,
-        })
+        local outline = Drawing.new("Line")
+        outline.Thickness = 3
+        outline.Color = Color3.fromRGB(0, 0, 0)
+        outline.Transparency = 0.75
+        outline.Visible = false
+
+        local line = Drawing.new("Line")
+        line.Thickness = 1.5
+        line.Color = EspState.BoxColor
+        line.Transparency = 1
+        line.Visible = false
+
         sList[i] = { line = line, outline = outline }
     end
     EspState.SkeletonDrawings[key] = sList
@@ -216,13 +169,13 @@ local function get_skeleton_bones(model, centerWorld, head)
             add_bone(pHead, pNeck)
             add_bone(pNeck, pPelvis)
 
-            local pairsR15 = {
+            local pairsR6 = {
                 { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
                 { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
                 { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
                 { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
             }
-            for _, pr in ipairs(pairsR15) do
+            for _, pr in ipairs(pairsR6) do
                 local a = model:FindFirstChild(pr[1])
                 local b = model:FindFirstChild(pr[2])
                 if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
@@ -284,8 +237,8 @@ end
 
 local function hide_headdot_visuals()
     for _, hPack in pairs(EspState.HeadDotDrawings) do
-        set_prop(hPack.circle, "Visible", false)
-        set_prop(hPack.outline, "Visible", false)
+        if hPack.circle then hPack.circle.Visible = false end
+        if hPack.outline then hPack.outline.Visible = false end
     end
 end
 
@@ -293,22 +246,21 @@ local function get_or_create_headdot_drawing(key)
     local hPack = EspState.HeadDotDrawings[key]
     if hPack then return hPack end
 
-    local outline = safe_drawing("Circle", {
-        Filled = false,
-        NumSides = 20,
-        Thickness = 3,
-        Color = Color3.fromRGB(0, 0, 0),
-        Transparency = 0.8,
-        Visible = false,
-    })
-    local circle = safe_drawing("Circle", {
-        Filled = true,
-        NumSides = 20,
-        Thickness = 1.5,
-        Color = EspState.BoxColor,
-        Transparency = 0.9,
-        Visible = false,
-    })
+    local outline = Drawing.new("Circle")
+    outline.Filled = false
+    outline.NumSides = 20
+    outline.Thickness = 3
+    outline.Color = Color3.fromRGB(0, 0, 0)
+    outline.Transparency = 0.8
+    outline.Visible = false
+
+    local circle = Drawing.new("Circle")
+    circle.Filled = true
+    circle.NumSides = 20
+    circle.Thickness = 1.5
+    circle.Color = EspState.BoxColor
+    circle.Transparency = 0.9
+    circle.Visible = false
 
     hPack = { circle = circle, outline = outline }
     EspState.HeadDotDrawings[key] = hPack
@@ -325,8 +277,8 @@ end
 
 local function hide_offscreen_visuals()
     for _, oPack in pairs(EspState.OffscreenDrawings) do
-        set_prop(oPack.tri, "Visible", false)
-        set_prop(oPack.outline, "Visible", false)
+        if oPack.tri then oPack.tri.Visible = false end
+        if oPack.outline then oPack.outline.Visible = false end
     end
 end
 
@@ -334,20 +286,19 @@ local function get_or_create_offscreen_drawing(key)
     local oPack = EspState.OffscreenDrawings[key]
     if oPack then return oPack end
 
-    local outline = safe_drawing("Triangle", {
-        Filled = false,
-        Thickness = 3,
-        Color = Color3.fromRGB(0, 0, 0),
-        Transparency = 0.8,
-        Visible = false,
-    })
-    local tri = safe_drawing("Triangle", {
-        Filled = true,
-        Thickness = 1.5,
-        Color = EspState.BoxColor,
-        Transparency = 0.92,
-        Visible = false,
-    })
+    local outline = Drawing.new("Triangle")
+    outline.Filled = false
+    outline.Thickness = 3
+    outline.Color = Color3.fromRGB(0, 0, 0)
+    outline.Transparency = 0.8
+    outline.Visible = false
+
+    local tri = Drawing.new("Triangle")
+    tri.Filled = true
+    tri.Thickness = 1.5
+    tri.Color = EspState.BoxColor
+    tri.Transparency = 0.92
+    tri.Visible = false
 
     oPack = { tri = tri, outline = outline }
     EspState.OffscreenDrawings[key] = oPack
@@ -363,72 +314,125 @@ local function clear_fov_visuals()
         pcall(function() EspState.FovOutlineDrawing:Remove() end)
         EspState.FovOutlineDrawing = nil
     end
-    if EspState.FallbackFovGui then
-        pcall(function() EspState.FallbackFovGui:Destroy() end)
-        EspState.FallbackFovGui = nil
-        EspState.FallbackFovStroke = nil
-    end
 end
 
 local function hide_fov_visuals()
-    set_prop(EspState.FovCircleDrawing, "Visible", false)
-    set_prop(EspState.FovOutlineDrawing, "Visible", false)
-    if EspState.FallbackFovGui then
-        EspState.FallbackFovGui.Enabled = false
-    end
+    if EspState.FovCircleDrawing then EspState.FovCircleDrawing.Visible = false end
+    if EspState.FovOutlineDrawing then EspState.FovOutlineDrawing.Visible = false end
 end
 
 local function ensure_fov_drawings()
+    if not HAS_DRAWING then return nil, nil end
     if not EspState.FovOutlineDrawing then
-        EspState.FovOutlineDrawing = safe_drawing("Circle", {
-            Filled = false,
-            NumSides = 64,
-            Thickness = 3,
-            Color = Color3.fromRGB(0, 0, 0),
-            Transparency = 0.75,
-            Visible = false,
-        })
+        local outC = Drawing.new("Circle")
+        outC.Filled = false
+        outC.NumSides = 64
+        outC.Thickness = 3
+        outC.Color = Color3.fromRGB(0, 0, 0)
+        outC.Transparency = 0.7
+        outC.Visible = false
+        EspState.FovOutlineDrawing = outC
     end
     if not EspState.FovCircleDrawing then
-        EspState.FovCircleDrawing = safe_drawing("Circle", {
-            Filled = false,
-            NumSides = 64,
-            Thickness = 1.8,
-            Color = EspState.AimColor,
-            Transparency = 0.95,
-            Visible = false,
-        })
-    end
-    if not EspState.FovCircleDrawing and MenuState.Gui and not EspState.FallbackFovGui then
-        local fg = Instance.new("ScreenGui")
-        fg.Name = "BloxStrikeFovCircle"
-        fg.ResetOnSpawn = false
-        fg.IgnoreGuiInset = true
-        fg.DisplayOrder = 999990
-        fg.Parent = MenuState.Gui.Parent
-
-        local circleFrame = Instance.new("Frame")
-        circleFrame.Name = "FovRing"
-        circleFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-        circleFrame.Position = UDim2.fromScale(0.5, 0.5)
-        circleFrame.Size = UDim2.fromOffset(EspState.FovRadius * 2, EspState.FovRadius * 2)
-        circleFrame.BackgroundTransparency = 1
-        circleFrame.Parent = fg
-
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(1, 0)
-        corner.Parent = circleFrame
-
-        local st = Instance.new("UIStroke")
-        st.Color = EspState.AimColor
-        st.Thickness = 1.8
-        st.Parent = circleFrame
-
-        EspState.FallbackFovGui = fg
-        EspState.FallbackFovStroke = st
-        pcall(function() fg:SetAttribute("RingName", circleFrame.Name) end)
+        local inC = Drawing.new("Circle")
+        inC.Filled = false
+        inC.NumSides = 64
+        inC.Thickness = 1.6
+        inC.Color = EspState.AimColor
+        inC.Transparency = 0.92
+        inC.Visible = false
+        EspState.FovCircleDrawing = inC
     end
     return EspState.FovOutlineDrawing, EspState.FovCircleDrawing
+end
+
+local function get_aim_target_position(model, centerWorld, head)
+    if head and head:IsA("BasePart") then
+        return head.Position
+    end
+    if model and model.Parent then
+        local hPart = model:FindFirstChild("Head")
+        if hPart and hPart:IsA("BasePart") then
+            return hPart.Position
+        end
+    end
+    if centerWorld then
+        return centerWorld + Vector3.new(0, 1.65, 0)
+    end
+    return nil
+end
+
+local function step_fov_circle(cam, vp)
+    if not EspState.FovCircleEnabled or not HAS_DRAWING then
+        hide_fov_visuals()
+        return
+    end
+    local outC, inC = ensure_fov_drawings()
+    if not outC or not inC then return end
+
+    local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    local rad = math.clamp(EspState.FovRadius or 110, 24, 340)
+
+    outC.Position = center
+    outC.Radius = rad
+    outC.Visible = true
+
+    inC.Position = center
+    inC.Radius = rad
+    inC.Color = EspState.AimColor
+    inC.Visible = true
+end
+
+local function step_aimbot(cam, vp)
+    if not EspState.AimBotEnabled then return end
+    local activeCam = Workspace.CurrentCamera or cam
+    if not activeCam then return end
+
+    local screenCenter = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    local maxRadius = math.clamp(EspState.FovRadius or 110, 24, 340)
+    local bestWorldPos = nil
+    local bestDist2D = maxRadius
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and is_enemy_player(plr) then
+            local model = get_character_model(plr)
+            local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model)
+            local centerWorld = root and root.Position or fallbackPos
+            if alive and centerWorld then
+                local aimPos = get_aim_target_position(model, centerWorld, head)
+                if aimPos then
+                    local sp = activeCam:WorldToViewportPoint(aimPos)
+                    local inBounds = sp.Z > 0.1 and sp.X >= -20 and sp.X <= vp.X + 20 and sp.Y >= -20 and sp.Y <= vp.Y + 20
+                    if inBounds then
+                        local pt2D = Vector2.new(sp.X, sp.Y)
+                        local d2D = (pt2D - screenCenter).Magnitude
+                        if d2D <= bestDist2D then
+                            bestDist2D = d2D
+                            bestWorldPos = aimPos
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if bestWorldPos then
+        local camPos = activeCam.CFrame.Position
+        local desiredLook = (bestWorldPos - camPos)
+        if desiredLook.Magnitude > 1e-4 then
+            if activeCam.CameraType == Enum.CameraType.Fixed or activeCam.CameraType == Enum.CameraType.Scriptable then
+                local targetCf = CFrame.lookAt(camPos, bestWorldPos)
+                activeCam.CFrame = activeCam.CFrame:Lerp(targetCf, 0.45)
+            else
+                local currentLook = activeCam.CFrame.LookVector
+                local targetLook = desiredLook.Unit
+                local blendedLook = currentLook:Lerp(targetLook, 0.45)
+                if blendedLook.Magnitude > 1e-4 then
+                    activeCam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit)
+                end
+            end
+        end
+    end
 end
 
 local function cleanup_esp_storage()
@@ -499,8 +503,7 @@ local function is_enemy_player(plr)
         return myTeam ~= plTeam
     end
 
-    -- Если у игроков в режиме не заданы команды (FFA / без команд), считаем других игроков целями
-    return true
+    return false
 end
 
 local function find_model_in_container(container, plr)
@@ -632,46 +635,79 @@ local function get_model_parts_and_alive(plr, model)
     return nil, nil, false, nil
 end
 
+local function get_origin_position(cam)
+    local myModel = get_character_model(LocalPlayer)
+    if myModel and myModel.Parent then
+        local myRoot = myModel:FindFirstChild("HumanoidRootPart")
+            or myModel:FindFirstChild("Torso")
+            or myModel:FindFirstChild("UpperTorso")
+            or myModel.PrimaryPart
+        if myRoot and myRoot:IsA("BasePart") then
+            return myRoot.Position
+        end
+    end
+    return cam and cam.CFrame.Position or Vector3.zero
+end
+
+local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "function") and type(Drawing.new) == "function"
+
 local function get_or_create_box_drawing(key)
     local pack = EspState.BoxDrawings[key]
     if pack then return pack end
 
-    local outline = safe_drawing("Square", {
-        Filled = false,
-        Thickness = 3,
-        Color = Color3.fromRGB(0, 0, 0),
-        Transparency = 0.85,
-        Visible = false,
-    })
-    local box = safe_drawing("Square", {
-        Filled = false,
-        Thickness = 1.5,
-        Color = EspState.BoxColor,
-        Transparency = 1,
-        Visible = false,
-    })
+    local outline = Drawing.new("Square")
+    outline.Filled = false
+    outline.Thickness = 3
+    outline.Color = Color3.fromRGB(0, 0, 0)
+    outline.Transparency = 0.85
+    outline.Visible = false
+
+    local box = Drawing.new("Square")
+    box.Filled = false
+    box.Thickness = 1.5
+    box.Color = EspState.BoxColor
+    box.Transparency = 1
+    box.Visible = false
 
     pack = { box = box, outline = outline }
     EspState.BoxDrawings[key] = pack
     return pack
 end
 
+local function get_or_create_dist_drawing(key)
+    local dPack = EspState.DistDrawings[key]
+    if dPack then return dPack end
+
+    local txt = Drawing.new("Text")
+    txt.Text = ""
+    txt.Size = 13
+    txt.Center = true
+    txt.Outline = true
+    txt.OutlineColor = Color3.fromRGB(0, 0, 0)
+    txt.Color = Color3.fromRGB(255, 255, 255)
+    txt.Transparency = 1
+    txt.Visible = false
+
+    dPack = { text = txt }
+    EspState.DistDrawings[key] = dPack
+    return dPack
+end
+
 local function get_or_create_tracer_drawing(key)
     local tPack = EspState.TracerDrawings[key]
     if tPack then return tPack end
 
-    local outline = safe_drawing("Line", {
-        Thickness = 3,
-        Color = Color3.fromRGB(0, 0, 0),
-        Transparency = 0.75,
-        Visible = false,
-    })
-    local line = safe_drawing("Line", {
-        Thickness = 1.5,
-        Color = EspState.BoxColor,
-        Transparency = 1,
-        Visible = false,
-    })
+    local outline = Drawing.new("Line")
+    outline.Thickness = 3
+    outline.Color = Color3.fromRGB(0, 0, 0)
+    outline.Transparency = 0.75
+    outline.Visible = false
+
+    local line = Drawing.new("Line")
+    line.Thickness = 1.5
+    line.Color = EspState.BoxColor
+    line.Transparency = 1
+    line.Visible = false
 
     tPack = { line = line, outline = outline }
     EspState.TracerDrawings[key] = tPack
@@ -729,6 +765,54 @@ local function update_fallback_box(key, root, show)
     fb.gui.Enabled = true
 end
 
+    if not dfb or not dfb.gui or dfb.gui.Parent ~= root then
+        if dfb and dfb.gui then pcall(function() dfb.gui:Destroy() end) end
+        local bg = Instance.new("BillboardGui")
+        bg.Name = "BS_DistESP"
+        bg.Adornee = root
+        bg.Size = UDim2.new(3.0, 0, 1.2, 0)
+        bg.StudsOffset = Vector3.new(0, -3.4, 0)
+        bg.AlwaysOnTop = true
+        bg.Parent = root
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Name = "DistTag"
+        lbl.Size = UDim2.new(1, 0, 1, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = ""
+        lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+        lbl.TextStrokeTransparency = 0.15
+        lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 11
+        lbl.Parent = bg
+
+        dfb = { gui = bg, lbl = lbl }
+        EspState.FallbackDists[key] = dfb
+    end
+
+    dfb.lbl.Text = string.format("%dm", math.floor(distMeters + 0.5))
+    dfb.gui.Enabled = true
+end
+
+local function hide_box_visuals()
+    for _, pack in pairs(EspState.BoxDrawings) do
+        if pack.box then pack.box.Visible = false end
+        if pack.outline then pack.outline.Visible = false end
+    end
+    for _, fb in pairs(EspState.FallbackBoxes) do
+        if fb.gui then fb.gui.Enabled = false end
+    end
+end
+
+local function hide_tracer_visuals()
+    for _, tPack in pairs(EspState.TracerDrawings) do
+        if tPack.line then tPack.line.Visible = false end
+        if tPack.outline then tPack.outline.Visible = false end
+    end
+end
+
+-- Проекция бокса по опорным точкам головы/корпуса/ног без раздувания при движении
 local function compute_stable_box(cam, centerWorld, head)
     local topWorld = head and (head.Position + Vector3.new(0, 0.72, 0)) or (centerWorld + Vector3.new(0, 2.55, 0))
     local botWorld = centerWorld - Vector3.new(0, 2.85, 0)
@@ -754,94 +838,6 @@ local function compute_stable_box(cam, centerWorld, head)
     return x, y, width, height
 end
 
-local function get_aim_target_position(model, centerWorld, head)
-    if head and head:IsA("BasePart") then
-        return head.Position
-    end
-    if model and model.Parent then
-        local hPart = model:FindFirstChild("Head")
-        if hPart and hPart:IsA("BasePart") then
-            return hPart.Position
-        end
-    end
-    if centerWorld then
-        return centerWorld + Vector3.new(0, 1.65, 0)
-    end
-    return nil
-end
-
-local function step_fov_circle(vp)
-    if not EspState.FovCircleEnabled then
-        hide_fov_visuals()
-        return
-    end
-    local outC, inC = ensure_fov_drawings()
-    local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-    local rad = math.clamp(EspState.FovRadius or 120, 24, 340)
-
-    if outC and inC then
-        set_prop(outC, "Position", center)
-        set_prop(outC, "Radius", rad)
-        set_prop(outC, "Visible", true)
-
-        set_prop(inC, "Position", center)
-        set_prop(inC, "Radius", rad)
-        set_prop(inC, "Color", EspState.AimColor)
-        set_prop(inC, "Visible", true)
-    elseif EspState.FallbackFovGui then
-        EspState.FallbackFovGui.Enabled = true
-        local ring = EspState.FallbackFovGui:FindFirstChild("Ring")
-        if ring then
-            ring.Position = UDim2.fromOffset(center.X, center.Y)
-            ring.Size = UDim2.fromOffset(rad * 2, rad * 2)
-        end
-        if EspState.FallbackFovStroke then
-            EspState.FallbackFovStroke.Color = EspState.AimColor
-        end
-    end
-end
-
-local function step_aimbot(cam, vp)
-    if not EspState.AimBotEnabled then return end
-    if not cam or not Workspace.CurrentCamera then return end
-
-    local screenCenter = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-    local maxRadius = math.clamp(EspState.FovRadius or 120, 24, 340)
-    local bestWorldPos = nil
-    local bestDist2D = maxRadius
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and is_enemy_player(plr) then
-            local model = get_character_model(plr)
-            local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model)
-            local centerWorld = root and root.Position or fallbackPos
-            if alive and centerWorld then
-                local aimPos = get_aim_target_position(model, centerWorld, head)
-                if aimPos then
-                    local sp = cam:WorldToViewportPoint(aimPos)
-                    if sp.Z > 0.1 then
-                        local pt2D = Vector2.new(sp.X, sp.Y)
-                        local d2D = (pt2D - screenCenter).Magnitude
-                        if d2D <= bestDist2D then
-                            bestDist2D = d2D
-                            bestWorldPos = aimPos
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    if bestWorldPos then
-        local camPos = cam.CFrame.Position
-        local desiredLook = (bestWorldPos - camPos)
-        if desiredLook.Magnitude > 1e-4 then
-            local targetCf = CFrame.lookAt(camPos, bestWorldPos)
-            cam.CFrame = cam.CFrame:Lerp(targetCf, 0.45)
-        end
-    end
-end
-
 local function step_esp_features()
     local cam = Workspace.CurrentCamera
     if not cam then return end
@@ -864,24 +860,17 @@ local function step_esp_features()
     if not EspState.FovCircleEnabled then
         hide_fov_visuals()
     end
-
-    local anyActive = EspState.BoxEnabled
-        or EspState.TracersEnabled
-        or EspState.SkeletonEnabled
-        or EspState.HeadDotEnabled
-        or EspState.OffscreenEnabled
-        or EspState.AimBotEnabled
-        or EspState.FovCircleEnabled
-
+    local anyActive = EspState.BoxEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled or EspState.AimBotEnabled or EspState.FovCircleEnabled
     if not anyActive then
         return
     end
 
     local activeKeys = {}
+    local originPos = get_origin_position(cam)
     local vp = cam.ViewportSize
     local tracerStart = Vector2.new(vp.X * 0.5, vp.Y)
 
-    step_fov_circle(vp)
+    step_fov_circle(cam, vp)
     step_aimbot(cam, vp)
 
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -893,184 +882,184 @@ local function step_esp_features()
             local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model)
             local validTarget = alive and is_enemy_player(plr)
             local centerWorld = root and root.Position or fallbackPos
+            local distMeters = (validTarget and centerWorld) and ((centerWorld - originPos).Magnitude * 0.28) or nil
 
-            -- 1. Box ESP
+            -- 1. Функция Box ESP (вкладка Esp)
             if EspState.BoxEnabled then
-                local pack = get_or_create_box_drawing(key)
-                if not pack.box or not pack.outline then
+                if not HAS_DRAWING then
                     update_fallback_box(key, root, validTarget and centerWorld ~= nil)
-                elseif not validTarget or not centerWorld then
-                    set_prop(pack.box, "Visible", false)
-                    set_prop(pack.outline, "Visible", false)
-                    EspState.SmoothedBoxes[key] = nil
                 else
-                    local tx, ty, tw, th = compute_stable_box(cam, centerWorld, head)
-                    if not tx then
-                        set_prop(pack.box, "Visible", false)
-                        set_prop(pack.outline, "Visible", false)
+                    local pack = get_or_create_box_drawing(key)
+                    if not validTarget or not centerWorld then
+                        pack.box.Visible = false
+                        pack.outline.Visible = false
                         EspState.SmoothedBoxes[key] = nil
                     else
-                        local prev = EspState.SmoothedBoxes[key]
-                        local alpha = 0.65
-                        local sx = prev and (prev.x + (tx - prev.x) * alpha) or tx
-                        local sy = prev and (prev.y + (ty - prev.y) * alpha) or ty
-                        local sw = prev and (prev.w + (tw - prev.w) * alpha) or tw
-                        local sh = prev and (prev.h + (th - prev.h) * alpha) or th
-                        EspState.SmoothedBoxes[key] = { x = sx, y = sy, w = sw, h = sh }
-
-                        set_prop(pack.outline, "Position", Vector2.new(sx, sy))
-                        set_prop(pack.outline, "Size", Vector2.new(sw, sh))
-                        set_prop(pack.outline, "Visible", true)
-
-                        set_prop(pack.box, "Position", Vector2.new(sx, sy))
-                        set_prop(pack.box, "Size", Vector2.new(sw, sh))
-                        set_prop(pack.box, "Color", EspState.BoxColor)
-                        set_prop(pack.box, "Visible", true)
-                    end
-                end
-            end
-
-            -- 2. Tracers
-            if EspState.TracersEnabled then
-                local tPack = get_or_create_tracer_drawing(key)
-                if tPack.line and tPack.outline then
-                    if not validTarget or not centerWorld then
-                        set_prop(tPack.line, "Visible", false)
-                        set_prop(tPack.outline, "Visible", false)
-                    else
-                        local footScreen = cam:WorldToViewportPoint(centerWorld - Vector3.new(0, 2.85, 0))
-                        if footScreen.Z > 0.1 then
-                            local endPt = Vector2.new(footScreen.X, footScreen.Y)
-                            set_prop(tPack.outline, "From", tracerStart)
-                            set_prop(tPack.outline, "To", endPt)
-                            set_prop(tPack.outline, "Visible", true)
-
-                            set_prop(tPack.line, "From", tracerStart)
-                            set_prop(tPack.line, "To", endPt)
-                            set_prop(tPack.line, "Color", EspState.BoxColor)
-                            set_prop(tPack.line, "Visible", true)
+                        local tx, ty, tw, th = compute_stable_box(cam, centerWorld, head)
+                        if not tx then
+                            pack.box.Visible = false
+                            pack.outline.Visible = false
+                            EspState.SmoothedBoxes[key] = nil
                         else
-                            set_prop(tPack.line, "Visible", false)
-                            set_prop(tPack.outline, "Visible", false)
+                            local prev = EspState.SmoothedBoxes[key]
+                            local alpha = 0.65
+                            local sx = prev and (prev.x + (tx - prev.x) * alpha) or tx
+                            local sy = prev and (prev.y + (ty - prev.y) * alpha) or ty
+                            local sw = prev and (prev.w + (tw - prev.w) * alpha) or tw
+                            local sh = prev and (prev.h + (th - prev.h) * alpha) or th
+                            EspState.SmoothedBoxes[key] = { x = sx, y = sy, w = sw, h = sh }
+
+                            pack.outline.Position = Vector2.new(sx, sy)
+                            pack.outline.Size = Vector2.new(sw, sh)
+                            pack.outline.Visible = true
+
+                            pack.box.Position = Vector2.new(sx, sy)
+                            pack.box.Size = Vector2.new(sw, sh)
+                            pack.box.Color = EspState.BoxColor
+                            pack.box.Visible = true
                         end
                     end
                 end
             end
 
-            -- 3. Skeleton
-            if EspState.SkeletonEnabled then
+            -- 2. Функция Tracers (вкладка Esp, рядом с Box ESP)
+            if EspState.TracersEnabled and HAS_DRAWING then
+                local tPack = get_or_create_tracer_drawing(key)
+                if not validTarget or not centerWorld then
+                    tPack.line.Visible = false
+                    tPack.outline.Visible = false
+                else
+                    local footScreen = cam:WorldToViewportPoint(centerWorld - Vector3.new(0, 2.85, 0))
+                    if footScreen.Z > 0.1 then
+                        local endPt = Vector2.new(footScreen.X, footScreen.Y)
+                        tPack.outline.From = tracerStart
+                        tPack.outline.To = endPt
+                        tPack.outline.Visible = true
+
+                        tPack.line.From = tracerStart
+                        tPack.line.To = endPt
+                        tPack.line.Color = EspState.BoxColor
+                        tPack.line.Visible = true
+                    else
+                        tPack.line.Visible = false
+                        tPack.outline.Visible = false
+                    end
+                end
+            end
+
+            -- 2b. Функция Skeleton (вкладка Esp, рядом с Box ESP и Tracers)
+            if EspState.SkeletonEnabled and HAS_DRAWING then
                 local bones = validTarget and centerWorld and get_skeleton_bones(model, centerWorld, head) or {}
                 local sList = get_or_create_skeleton_segments(key, math.max(#bones, 1))
                 for idx, seg in ipairs(sList) do
                     local b = bones[idx]
-                    if b and seg.line and seg.outline then
+                    if b then
                         local sA, onA = cam:WorldToViewportPoint(b[1])
                         local sB, onB = cam:WorldToViewportPoint(b[2])
                         if sA.Z > 0.1 and sB.Z > 0.1 and (onA or onB or (sA.X >= -200 and sA.X <= vp.X + 200)) then
                             local ptA = Vector2.new(sA.X, sA.Y)
                             local ptB = Vector2.new(sB.X, sB.Y)
-                            set_prop(seg.outline, "From", ptA)
-                            set_prop(seg.outline, "To", ptB)
-                            set_prop(seg.outline, "Visible", true)
+                            seg.outline.From = ptA
+                            seg.outline.To = ptB
+                            seg.outline.Visible = true
 
-                            set_prop(seg.line, "From", ptA)
-                            set_prop(seg.line, "To", ptB)
-                            set_prop(seg.line, "Color", EspState.BoxColor)
-                            set_prop(seg.line, "Visible", true)
+                            seg.line.From = ptA
+                            seg.line.To = ptB
+                            seg.line.Color = EspState.BoxColor
+                            seg.line.Visible = true
                         else
-                            set_prop(seg.line, "Visible", false)
-                            set_prop(seg.outline, "Visible", false)
+                            seg.line.Visible = false
+                            seg.outline.Visible = false
                         end
                     else
-                        set_prop(seg.line, "Visible", false)
-                        set_prop(seg.outline, "Visible", false)
+                        seg.line.Visible = false
+                        seg.outline.Visible = false
                     end
                 end
             end
 
-            -- 4. HeadDot
-            if EspState.HeadDotEnabled then
+            -- 2c. Функция HeadDot (вкладка Esp)
+            if EspState.HeadDotEnabled and HAS_DRAWING then
                 local hPack = get_or_create_headdot_drawing(key)
-                if hPack.circle and hPack.outline then
-                    if not validTarget or not centerWorld then
-                        set_prop(hPack.circle, "Visible", false)
-                        set_prop(hPack.outline, "Visible", false)
+                if not validTarget or not centerWorld then
+                    hPack.circle.Visible = false
+                    hPack.outline.Visible = false
+                else
+                    local headPos = (head and head:IsA("BasePart")) and head.Position or (centerWorld + Vector3.new(0, 2.0, 0))
+                    local hScreen = cam:WorldToViewportPoint(headPos)
+                    if hScreen.Z > 0.1 then
+                        local radius = math.clamp(48 / math.max(hScreen.Z, 1), 3, 14)
+                        local pt = Vector2.new(hScreen.X, hScreen.Y)
+
+                        hPack.outline.Position = pt
+                        hPack.outline.Radius = radius
+                        hPack.outline.Visible = true
+
+                        hPack.circle.Position = pt
+                        hPack.circle.Radius = radius
+                        hPack.circle.Color = EspState.BoxColor
+                        hPack.circle.Visible = true
                     else
-                        local headPos = (head and head:IsA("BasePart")) and head.Position or (centerWorld + Vector3.new(0, 2.0, 0))
-                        local hScreen = cam:WorldToViewportPoint(headPos)
-                        if hScreen.Z > 0.1 then
-                            local radius = math.clamp(48 / math.max(hScreen.Z, 1), 3, 14)
-                            local pt = Vector2.new(hScreen.X, hScreen.Y)
-
-                            set_prop(hPack.outline, "Position", pt)
-                            set_prop(hPack.outline, "Radius", radius)
-                            set_prop(hPack.outline, "Visible", true)
-
-                            set_prop(hPack.circle, "Position", pt)
-                            set_prop(hPack.circle, "Radius", radius)
-                            set_prop(hPack.circle, "Color", EspState.BoxColor)
-                            set_prop(hPack.circle, "Visible", true)
-                        else
-                            set_prop(hPack.circle, "Visible", false)
-                            set_prop(hPack.outline, "Visible", false)
-                        end
+                        hPack.circle.Visible = false
+                        hPack.outline.Visible = false
                     end
                 end
             end
 
-            -- 5. Offscreen
-            if EspState.OffscreenEnabled then
+            -- 2d. Функция Offscreen Arrows (вкладка Esp)
+            if EspState.OffscreenEnabled and HAS_DRAWING then
                 local oPack = get_or_create_offscreen_drawing(key)
-                if oPack.tri and oPack.outline then
-                    if not validTarget or not centerWorld then
-                        set_prop(oPack.tri, "Visible", false)
-                        set_prop(oPack.outline, "Visible", false)
-                    else
-                        local screenPt, onScreen = cam:WorldToViewportPoint(centerWorld)
-                        local isBehind = screenPt.Z <= 0.1
-                        local outOfBounds = onScreen == false
-                            or screenPt.X < 0 or screenPt.X > vp.X
-                            or screenPt.Y < 0 or screenPt.Y > vp.Y
+                if not validTarget or not centerWorld then
+                    oPack.tri.Visible = false
+                    oPack.outline.Visible = false
+                else
+                    local screenPt, onScreen = cam:WorldToViewportPoint(centerWorld)
+                    local isBehind = screenPt.Z <= 0.1
+                    local outOfBounds = onScreen == false
+                        or screenPt.X < 0 or screenPt.X > vp.X
+                        or screenPt.Y < 0 or screenPt.Y > vp.Y
 
-                        if isBehind or outOfBounds then
-                            local centerScreen = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-                            local target2D = Vector2.new(screenPt.X, screenPt.Y)
-                            if isBehind then
-                                target2D = centerScreen - (target2D - centerScreen)
-                            end
-                            local dir = target2D - centerScreen
-                            if dir.Magnitude < 1e-4 then
-                                dir = Vector2.new(0, -1)
-                            else
-                                dir = dir.Unit
-                            end
-
-                            local edgeMargin = 46
-                            local ringRx = math.max(vp.X * 0.5 - edgeMargin, 40)
-                            local ringRy = math.max(vp.Y * 0.5 - edgeMargin, 40)
-                            local tip = centerScreen + Vector2.new(dir.X * ringRx, dir.Y * ringRy)
-                            local perp = Vector2.new(-dir.Y, dir.X)
-                            local baseCenter = tip - dir * 14
-                            local halfW = 7
-                            local p1 = tip
-                            local p2 = baseCenter + perp * halfW
-                            local p3 = baseCenter - perp * halfW
-
-                            set_prop(oPack.outline, "PointA", p1)
-                            set_prop(oPack.outline, "PointB", p2)
-                            set_prop(oPack.outline, "PointC", p3)
-                            set_prop(oPack.outline, "Visible", true)
-
-                            set_prop(oPack.tri, "PointA", p1)
-                            set_prop(oPack.tri, "PointB", p2)
-                            set_prop(oPack.tri, "PointC", p3)
-                            set_prop(oPack.tri, "Color", EspState.BoxColor)
-                            set_prop(oPack.tri, "Visible", true)
-                        else
-                            set_prop(oPack.tri, "Visible", false)
-                            set_prop(oPack.outline, "Visible", false)
+                    if isBehind or outOfBounds then
+                        local centerScreen = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+                        local target2D = Vector2.new(screenPt.X, screenPt.Y)
+                        if isBehind then
+                            target2D = centerScreen - (target2D - centerScreen)
                         end
+                        local dir = target2D - centerScreen
+                        if dir.Magnitude < 1e-4 then
+                            dir = Vector2.new(0, -1)
+                        else
+                            dir = dir.Unit
+                        end
+
+                        local edgeMargin = 46
+                        local ringRx = math.max(vp.X * 0.5 - edgeMargin, 40)
+                        local ringRy = math.max(vp.Y * 0.5 - edgeMargin, 40)
+                        local tip = centerScreen + Vector2.new(dir.X * ringRx, dir.Y * ringRy)
+                        local perp = Vector2.new(-dir.Y, dir.X)
+                        local baseCenter = tip - dir * 14
+                        local halfW = 7
+                        local p1 = tip
+                        local p2 = baseCenter + perp * halfW
+                        local p3 = baseCenter - perp * halfW
+
+                        oPack.outline.PointA = p1
+                        oPack.outline.PointB = p2
+                        oPack.outline.PointC = p3
+                        oPack.outline.Visible = true
+
+                        oPack.tri.PointA = p1
+                        oPack.tri.PointB = p2
+                        oPack.tri.PointC = p3
+                        oPack.tri.Color = EspState.BoxColor
+                        oPack.tri.Visible = true
+                    else
+                        oPack.tri.Visible = false
+                        oPack.outline.Visible = false
                     end
+                end
+            end
+        end
                 end
             end
         end
@@ -1078,8 +1067,8 @@ local function step_esp_features()
 
     for key, pack in pairs(EspState.BoxDrawings) do
         if not activeKeys[key] or not EspState.BoxEnabled then
-            set_prop(pack.box, "Visible", false)
-            set_prop(pack.outline, "Visible", false)
+            if pack.box then pack.box.Visible = false end
+            if pack.outline then pack.outline.Visible = false end
         end
     end
     for key, fb in pairs(EspState.FallbackBoxes) do
@@ -1090,45 +1079,38 @@ local function step_esp_features()
 
     for key, tPack in pairs(EspState.TracerDrawings) do
         if not activeKeys[key] or not EspState.TracersEnabled then
-            set_prop(tPack.line, "Visible", false)
-            set_prop(tPack.outline, "Visible", false)
+            if tPack.line then tPack.line.Visible = false end
+            if tPack.outline then tPack.outline.Visible = false end
         end
     end
 
     for key, sList in pairs(EspState.SkeletonDrawings) do
         if not activeKeys[key] or not EspState.SkeletonEnabled then
             for _, seg in ipairs(sList) do
-                set_prop(seg.line, "Visible", false)
-                set_prop(seg.outline, "Visible", false)
+                if seg.line then seg.line.Visible = false end
+                if seg.outline then seg.outline.Visible = false end
             end
         end
     end
 
     for key, hPack in pairs(EspState.HeadDotDrawings) do
         if not activeKeys[key] or not EspState.HeadDotEnabled then
-            set_prop(hPack.circle, "Visible", false)
-            set_prop(hPack.outline, "Visible", false)
+            if hPack.circle then hPack.circle.Visible = false end
+            if hPack.outline then hPack.outline.Visible = false end
         end
     end
 
     for key, oPack in pairs(EspState.OffscreenDrawings) do
         if not activeKeys[key] or not EspState.OffscreenEnabled then
-            set_prop(oPack.tri, "Visible", false)
-            set_prop(oPack.outline, "Visible", false)
+            if oPack.tri then oPack.tri.Visible = false end
+            if oPack.outline then oPack.outline.Visible = false end
         end
+    end
     end
 end
 
 local function sync_esp_loop()
-    local anyActive = EspState.BoxEnabled
-        or EspState.TracersEnabled
-        or EspState.SkeletonEnabled
-        or EspState.HeadDotEnabled
-        or EspState.OffscreenEnabled
-        or EspState.AimBotEnabled
-        or EspState.FovCircleEnabled
-
-    if anyActive then
+    if EspState.BoxEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled or EspState.AimBotEnabled or EspState.FovCircleEnabled then
         if not EspState.RenderConn then
             EspState.RenderConn = RunService.RenderStepped:Connect(step_esp_features)
         end
@@ -1666,7 +1648,7 @@ local function build_aimbot_module(parentPage, orderIndex)
         local function upd_x(sx)
             local rel = math.clamp((sx - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
             set_ch(rel * 255)
-            apply_aim_color(Color3.fromRGB(aimRgb.R, aimRgb.G, aimRgb.B), true)
+            apply_aim_color(Color3.fromRGB(aimRgb.R, aimRgbRgb_G or aimRgb.G, aimRgb.B), true)
         end
 
         track.InputBegan:Connect(function(input)
@@ -1687,6 +1669,7 @@ local function build_aimbot_module(parentPage, orderIndex)
         end)
     end
 
+    -- Ползунок размера круга FOV внутри настроек AimBot
     local fovRow = Instance.new("Frame")
     fovRow.Size = UDim2.new(1, 0, 0, 22)
     fovRow.Position = UDim2.new(0, 0, 0, 124)
@@ -1793,6 +1776,16 @@ local function build_aimbot_module(parentPage, orderIndex)
     end)
 
     sync_aim_visual()
+    return card
+end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        EspState.DistanceEnabled = not EspState.DistanceEnabled
+        sync_dist_visual()
+        sync_esp_loop()
+    end)
+
+    sync_dist_visual()
     return card
 end
 
@@ -2136,7 +2129,7 @@ local function build_box_esp_module(parentPage, orderIndex)
     desc.Size = UDim2.new(1, -165, 0, 16)
     desc.Position = UDim2.new(0, 12, 0, 33)
     desc.BackgroundTransparency = 1
-    desc.Text = "2D рамка вокруг соперников"
+    desc.Text = "2D рамка без смешивания с Distance"
     desc.TextColor3 = Theme.TextMuted
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 10
@@ -2531,7 +2524,7 @@ local function build_main_window(rootGui)
 
     local tabs = {
         { id = "ESP", label = "Esp", future = false, sub = "Box ESP, Tracers, Skeleton, HeadDot и Offscreen" },
-        { id = "COMBAT", label = "Combat", future = false, sub = "AimBot и FOV Circle" },
+        { id = "COMBAT", label = "Combat", future = false, sub = "AimBot и FOV Circle — две отдельные функции" },
         { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
         { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
         { id = "MISC", label = "Misc", future = true, sub = "Раздел в разработке" },
