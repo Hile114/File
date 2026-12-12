@@ -1,0 +1,574 @@
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+
+local LocalPlayer = Players.LocalPlayer
+
+local Theme = {
+    BgMain = Color3.fromRGB(11, 14, 20),
+    BgSidebar = Color3.fromRGB(15, 19, 27),
+    BgTopbar = Color3.fromRGB(9, 11, 16),
+    BgCard = Color3.fromRGB(19, 24, 34),
+    BgCardHover = Color3.fromRGB(24, 30, 42),
+    Border = Color3.fromRGB(34, 43, 58),
+    Accent = Color3.fromRGB(245, 158, 11),
+    AccentSoft = Color3.fromRGB(66, 46, 14),
+    TextPrimary = Color3.fromRGB(242, 246, 252),
+    TextMuted = Color3.fromRGB(145, 156, 176),
+    Success = Color3.fromRGB(34, 197, 94),
+    Danger = Color3.fromRGB(239, 68, 68),
+}
+
+local MenuState = {
+    ActiveTab = "COMBAT",
+    Minimized = false,
+    Gui = nil,
+}
+
+local function get_gui_root()
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and typeof(hui) == "Instance" then
+            return hui, "gethui()"
+        end
+    end
+
+    if LocalPlayer then
+        local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if pg then
+            return pg, "PlayerGui"
+        end
+        for _ = 1, 20 do
+            pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+            if pg then
+                return pg, "PlayerGui"
+            end
+            task.wait(0.25)
+        end
+    end
+
+    return game:GetService("CoreGui"), "CoreGui"
+end
+
+local function tween_props(inst, props, dur, style)
+    if not inst or not inst.Parent then return end
+    local tw = TweenService:Create(
+        inst,
+        TweenInfo.new(dur or 0.16, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+        props
+    )
+    tw:Play()
+    return tw
+end
+
+local function add_corner(inst, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 8)
+    c.Parent = inst
+    return c
+end
+
+local function add_stroke(inst, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color or Theme.Border
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = inst
+    return s
+end
+
+local function add_padding(inst, top, right, bottom, left)
+    local p = Instance.new("UIPadding")
+    p.PaddingTop = UDim.new(0, top or 10)
+    p.PaddingRight = UDim.new(0, right or 10)
+    p.PaddingBottom = UDim.new(0, bottom or 10)
+    p.PaddingLeft = UDim.new(0, left or 10)
+    p.Parent = inst
+    return p
+end
+
+local function make_draggable(handle, target)
+    local dragging = false
+    local dragStart = nil
+    local startPos = nil
+
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = target.Position
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local delta = input.Position - dragStart
+            target.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+local function create_badge(parent, text, bgColor, textColor)
+    local badge = Instance.new("Frame")
+    badge.Size = UDim2.new(0, 0, 0, 20)
+    badge.AutomaticSize = Enum.AutomaticSize.X
+    badge.BackgroundColor3 = bgColor or Theme.AccentSoft
+    badge.BorderSizePixel = 0
+    badge.Parent = parent
+    add_corner(badge, 5)
+    add_stroke(badge, Theme.Accent, 1, 0.55)
+    add_padding(badge, 0, 7, 0, 7)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0, 0, 1, 0)
+    lbl.AutomaticSize = Enum.AutomaticSize.X
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = textColor or Theme.Accent
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 10
+    lbl.Parent = badge
+
+    return badge
+end
+
+local function create_section_header(parent, titleText, subText, orderIndex)
+    local card = Instance.new("Frame")
+    card.Name = "SectionHeader"
+    card.LayoutOrder = orderIndex or 1
+    card.Size = UDim2.new(1, 0, 0, subText and 54 or 38)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parent
+    add_corner(card, 8)
+    add_stroke(card, Theme.Border, 1, 0.25)
+
+    local accentBar = Instance.new("Frame")
+    accentBar.Size = UDim2.new(0, 3, 1, -12)
+    accentBar.Position = UDim2.new(0, 8, 0, 6)
+    accentBar.BackgroundColor3 = Theme.Accent
+    accentBar.BorderSizePixel = 0
+    accentBar.Parent = card
+    add_corner(accentBar, 2)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -24, 0, 18)
+    title.Position = UDim2.new(0, 18, 0, subText and 8 or 10)
+    title.BackgroundTransparency = 1
+    title.Text = titleText
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    if subText then
+        local sub = Instance.new("TextLabel")
+        sub.Size = UDim2.new(1, -24, 0, 16)
+        sub.Position = UDim2.new(0, 18, 0, 28)
+        sub.BackgroundTransparency = 1
+        sub.Text = subText
+        sub.TextColor3 = Theme.TextMuted
+        sub.Font = Enum.Font.Gotham
+        sub.TextSize = 10
+        sub.TextXAlignment = Enum.TextXAlignment.Left
+        sub.Parent = card
+    end
+
+    return card
+end
+
+local function create_placeholder_card(parent, titleText, descText, tagText, orderIndex)
+    local card = Instance.new("Frame")
+    card.Name = "ModuleSlot"
+    card.LayoutOrder = orderIndex or 10
+    card.Size = UDim2.new(1, 0, 0, 56)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parent
+    add_corner(card, 8)
+    add_stroke(card, Theme.Border, 1, 0.35)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -110, 0, 18)
+    title.Position = UDim2.new(0, 12, 0, 9)
+    title.BackgroundTransparency = 1
+    title.Text = titleText
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -110, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 29)
+    desc.BackgroundTransparency = 1
+    desc.Text = descText
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    local pill = Instance.new("Frame")
+    pill.Size = UDim2.new(0, 82, 0, 26)
+    pill.Position = UDim2.new(1, -94, 0.5, -13)
+    pill.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    pill.BorderSizePixel = 0
+    pill.Parent = card
+    add_corner(pill, 6)
+    add_stroke(pill, Theme.Border, 1, 0.2)
+
+    local pillLbl = Instance.new("TextLabel")
+    pillLbl.Size = UDim2.new(1, 0, 1, 0)
+    pillLbl.BackgroundTransparency = 1
+    pillLbl.Text = tagText or "READY"
+    pillLbl.TextColor3 = Theme.TextMuted
+    pillLbl.Font = Enum.Font.GothamBold
+    pillLbl.TextSize = 10
+    pillLbl.Parent = pill
+
+    return card
+end
+
+local function build_main_window(rootGui)
+    local main = Instance.new("Frame")
+    main.Name = "BloxStrikeHub"
+    main.Size = UDim2.new(0, 560, 0, 340)
+    main.Position = UDim2.new(0.5, -280, 0.5, -170)
+    main.BackgroundColor3 = Theme.BgMain
+    main.BorderSizePixel = 0
+    main.ClipsDescendants = true
+    main.Active = true
+    main.Parent = rootGui
+    add_corner(main, 12)
+    add_stroke(main, Theme.Border, 1.2, 0.1)
+
+    local uiScale = Instance.new("UIScale")
+    uiScale.Name = "ResponsiveScale"
+    uiScale.Parent = main
+
+    local function sync_scale()
+        local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+        local sx = (vp.X - 36) / 560
+        local sy = (vp.Y - 36) / 340
+        local targetScale = math.clamp(math.min(sx, sy, 1.0), 0.62, 1.0)
+        uiScale.Scale = targetScale
+    end
+
+    sync_scale()
+    if workspace.CurrentCamera then
+        workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(sync_scale)
+    end
+
+    local topbar = Instance.new("Frame")
+    topbar.Name = "Topbar"
+    topbar.Size = UDim2.new(1, 0, 0, 44)
+    topbar.BackgroundColor3 = Theme.BgTopbar
+    topbar.BorderSizePixel = 0
+    topbar.Parent = main
+
+    local topLine = Instance.new("Frame")
+    topLine.Size = UDim2.new(1, 0, 0, 1)
+    topLine.Position = UDim2.new(0, 0, 1, -1)
+    topLine.BackgroundColor3 = Theme.Border
+    topLine.BackgroundTransparency = 0.35
+    topLine.BorderSizePixel = 0
+    topLine.Parent = topbar
+
+    local brandDot = Instance.new("Frame")
+    brandDot.Size = UDim2.new(0, 8, 0, 8)
+    brandDot.Position = UDim2.new(0, 14, 0.5, -4)
+    brandDot.BackgroundColor3 = Theme.Accent
+    brandDot.BorderSizePixel = 0
+    brandDot.Parent = topbar
+    add_corner(brandDot, 4)
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(0, 145, 1, 0)
+    titleLbl.Position = UDim2.new(0, 28, 0, 0)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = "BLOX STRIKE"
+    titleLbl.TextColor3 = Theme.TextPrimary
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.TextSize = 13
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.Parent = topbar
+
+    local tagHolder = Instance.new("Frame")
+    tagHolder.Size = UDim2.new(0, 190, 0, 20)
+    tagHolder.Position = UDim2.new(0, 125, 0.5, -10)
+    tagHolder.BackgroundTransparency = 1
+    tagHolder.Parent = topbar
+
+    local tagLayout = Instance.new("UIListLayout")
+    tagLayout.FillDirection = Enum.FillDirection.Horizontal
+    tagLayout.Padding = UDim.new(0, 6)
+    tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    tagLayout.Parent = tagHolder
+
+    create_badge(tagHolder, "UI BASE", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "MOBILE", Color3.fromRGB(18, 46, 32), Theme.Success)
+
+    local minBtn = Instance.new("TextButton")
+    minBtn.Name = "MinimizeBtn"
+    minBtn.Size = UDim2.new(0, 30, 0, 26)
+    minBtn.Position = UDim2.new(1, -72, 0.5, -13)
+    minBtn.BackgroundColor3 = Theme.BgCard
+    minBtn.Text = "-"
+    minBtn.TextColor3 = Theme.TextPrimary
+    minBtn.Font = Enum.Font.GothamBold
+    minBtn.TextSize = 14
+    minBtn.BorderSizePixel = 0
+    minBtn.AutoButtonColor = false
+    minBtn.Parent = topbar
+    add_corner(minBtn, 6)
+    add_stroke(minBtn, Theme.Border, 1, 0.3)
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Name = "CloseBtn"
+    closeBtn.Size = UDim2.new(0, 30, 0, 26)
+    closeBtn.Position = UDim2.new(1, -36, 0.5, -13)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(54, 18, 22)
+    closeBtn.Text = "X"
+    closeBtn.TextColor3 = Theme.Danger
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.TextSize = 12
+    closeBtn.BorderSizePixel = 0
+    closeBtn.AutoButtonColor = false
+    closeBtn.Parent = topbar
+    add_corner(closeBtn, 6)
+    add_stroke(closeBtn, Theme.Danger, 1, 0.45)
+
+    make_draggable(topbar, main)
+
+    local contentWrap = Instance.new("Frame")
+    contentWrap.Name = "ContentWrap"
+    contentWrap.Size = UDim2.new(1, 0, 1, -44)
+    contentWrap.Position = UDim2.new(0, 0, 0, 44)
+    contentWrap.BackgroundTransparency = 1
+    contentWrap.Parent = main
+
+    local sidebar = Instance.new("Frame")
+    sidebar.Name = "Sidebar"
+    sidebar.Size = UDim2.new(0, 146, 1, 0)
+    sidebar.BackgroundColor3 = Theme.BgSidebar
+    sidebar.BorderSizePixel = 0
+    sidebar.Parent = contentWrap
+    add_padding(sidebar, 10, 8, 10, 8)
+
+    local sideDivider = Instance.new("Frame")
+    sideDivider.Size = UDim2.new(0, 1, 1, 0)
+    sideDivider.Position = UDim2.new(1, -1, 0, 0)
+    sideDivider.BackgroundColor3 = Theme.Border
+    sideDivider.BackgroundTransparency = 0.35
+    sideDivider.BorderSizePixel = 0
+    sideDivider.Parent = sidebar
+
+    local navList = Instance.new("UIListLayout")
+    navList.Padding = UDim.new(0, 6)
+    navList.SortOrder = Enum.SortOrder.LayoutOrder
+    navList.Parent = sidebar
+
+    local pagesHost = Instance.new("Frame")
+    pagesHost.Name = "PagesHost"
+    pagesHost.Size = UDim2.new(1, -146, 1, 0)
+    pagesHost.Position = UDim2.new(0, 146, 0, 0)
+    pagesHost.BackgroundTransparency = 1
+    pagesHost.Parent = contentWrap
+
+    local tabs = {
+        { id = "COMBAT", label = "Combat", sub = "Стрельба, аим и помощь при наведении" },
+        { id = "VISUALS", label = "Visuals", sub = "ESP игроков, тиммейтов, бомбы и дропа" },
+        { id = "MOVEMENT", label = "Movement", sub = "Передвижение, распрыжка и контроль физики" },
+        { id = "WEAPON", label = "Weapon", sub = "Отдача, разброс, скорострельность и поведение оружия" },
+        { id = "MISC", label = "Misc", sub = "Утилиты матча, интерфейс и настройки меню" },
+    }
+
+    local pages = {}
+    local navButtons = {}
+
+    local function switch_tab(tabId)
+        MenuState.ActiveTab = tabId
+        for id, page in pairs(pages) do
+            page.Visible = (id == tabId)
+            if id == tabId then
+                page.CanvasPosition = Vector2.new(0, 0)
+            end
+        end
+        for id, item in pairs(navButtons) do
+            local isSel = (id == tabId)
+            tween_props(item.btn, {
+                BackgroundColor3 = isSel and Theme.AccentSoft or Theme.BgCard,
+            }, 0.14)
+            tween_props(item.indicator, {
+                BackgroundTransparency = isSel and 0 or 1,
+            }, 0.14)
+            tween_props(item.label, {
+                TextColor3 = isSel and Theme.Accent or Theme.TextPrimary,
+            }, 0.14)
+            item.stroke.Color = isSel and Theme.Accent or Theme.Border
+            item.stroke.Transparency = isSel and 0.25 or 0.55
+        end
+    end
+
+    for idx, tabInfo in ipairs(tabs) do
+        local navBtn = Instance.new("TextButton")
+        navBtn.Name = "Tab_" .. tabInfo.id
+        navBtn.LayoutOrder = idx
+        navBtn.Size = UDim2.new(1, 0, 0, 36)
+        navBtn.BackgroundColor3 = Theme.BgCard
+        navBtn.Text = ""
+        navBtn.BorderSizePixel = 0
+        navBtn.AutoButtonColor = false
+        navBtn.Parent = sidebar
+        add_corner(navBtn, 7)
+        local nStroke = add_stroke(navBtn, Theme.Border, 1, 0.55)
+
+        local indicator = Instance.new("Frame")
+        indicator.Size = UDim2.new(0, 3, 0, 18)
+        indicator.Position = UDim2.new(0, 6, 0.5, -9)
+        indicator.BackgroundColor3 = Theme.Accent
+        indicator.BackgroundTransparency = 1
+        indicator.BorderSizePixel = 0
+        indicator.Parent = navBtn
+        add_corner(indicator, 2)
+
+        local nLabel = Instance.new("TextLabel")
+        nLabel.Size = UDim2.new(1, -20, 1, 0)
+        nLabel.Position = UDim2.new(0, 16, 0, 0)
+        nLabel.BackgroundTransparency = 1
+        nLabel.Text = tabInfo.label
+        nLabel.TextColor3 = Theme.TextPrimary
+        nLabel.Font = Enum.Font.GothamBold
+        nLabel.TextSize = 12
+        nLabel.TextXAlignment = Enum.TextXAlignment.Left
+        nLabel.Parent = navBtn
+
+        navButtons[tabInfo.id] = {
+            btn = navBtn,
+            indicator = indicator,
+            label = nLabel,
+            stroke = nStroke,
+        }
+
+        local page = Instance.new("ScrollingFrame")
+        page.Name = "Page_" .. tabInfo.id
+        page.Size = UDim2.new(1, 0, 1, 0)
+        page.BackgroundTransparency = 1
+        page.ScrollBarThickness = 4
+        page.ScrollBarImageColor3 = Theme.Accent
+        page.CanvasSize = UDim2.new(0, 0, 0, 0)
+        page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        page.Visible = false
+        page.Parent = pagesHost
+        add_padding(page, 10, 10, 12, 10)
+
+        local pLayout = Instance.new("UIListLayout")
+        pLayout.Padding = UDim.new(0, 8)
+        pLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        pLayout.Parent = page
+
+        create_section_header(page, string.upper(tabInfo.label) .. " MODULE", tabInfo.sub, 1)
+        create_placeholder_card(
+            page,
+            "Слот под функции (" .. tabInfo.label .. ")",
+            "Каркас вкладки готов. Укажи, какие модули добавить сюда дальше.",
+            "SLOT",
+            2
+        )
+
+        pages[tabInfo.id] = page
+
+        navBtn.MouseEnter:Connect(function()
+            if MenuState.ActiveTab ~= tabInfo.id then
+                tween_props(navBtn, { BackgroundColor3 = Theme.BgCardHover }, 0.12)
+            end
+        end)
+
+        navBtn.MouseLeave:Connect(function()
+            if MenuState.ActiveTab ~= tabInfo.id then
+                tween_props(navBtn, { BackgroundColor3 = Theme.BgCard }, 0.12)
+            end
+        end)
+
+        navBtn.MouseButton1Click:Connect(function()
+            switch_tab(tabInfo.id)
+        end)
+    end
+
+    minBtn.MouseEnter:Connect(function()
+        tween_props(minBtn, { BackgroundColor3 = Theme.BgCardHover }, 0.12)
+    end)
+    minBtn.MouseLeave:Connect(function()
+        tween_props(minBtn, { BackgroundColor3 = Theme.BgCard }, 0.12)
+    end)
+
+    minBtn.MouseButton1Click:Connect(function()
+        MenuState.Minimized = not MenuState.Minimized
+        minBtn.Text = MenuState.Minimized and "+" or "-"
+        contentWrap.Visible = not MenuState.Minimized
+        tween_props(main, {
+            Size = MenuState.Minimized and UDim2.new(0, 560, 0, 44) or UDim2.new(0, 560, 0, 340),
+        }, 0.18)
+    end)
+
+    closeBtn.MouseEnter:Connect(function()
+        tween_props(closeBtn, { BackgroundColor3 = Color3.fromRGB(78, 22, 28) }, 0.12)
+    end)
+    closeBtn.MouseLeave:Connect(function()
+        tween_props(closeBtn, { BackgroundColor3 = Color3.fromRGB(54, 18, 22) }, 0.12)
+    end)
+
+    closeBtn.MouseButton1Click:Connect(function()
+        if MenuState.Gui then
+            MenuState.Gui:Destroy()
+            MenuState.Gui = nil
+        end
+    end)
+
+    switch_tab(MenuState.ActiveTab)
+    return main
+end
+
+local function mount_blox_strike_menu()
+    local parent, parentName = get_gui_root()
+    if not parent then
+        warn("[BLOX STRIKE UI] Не удалось найти родителя для GUI")
+        return
+    end
+
+    local existing = parent:FindFirstChild("BloxStrikeModMenu")
+    if existing then
+        existing:Destroy()
+    end
+
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "BloxStrikeModMenu"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.DisplayOrder = 999999
+    sg.Parent = parent
+
+    MenuState.Gui = sg
+    build_main_window(sg)
+    print("[BLOX STRIKE UI] Загружено в " .. tostring(parentName))
+end
+
+mount_blox_strike_menu()
