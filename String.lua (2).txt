@@ -36,6 +36,8 @@ local EspState = {
     DistanceEnabled = false,
     TracersEnabled = false,
     SkeletonEnabled = false,
+    HeadDotEnabled = false,
+    OffscreenEnabled = false,
     BoxColor = Color3.fromRGB(34, 197, 94),
     EnemyOnly = true,
     SettingsOpen = false,
@@ -44,6 +46,8 @@ local EspState = {
     DistDrawings = {},
     TracerDrawings = {},
     SkeletonDrawings = {},
+    HeadDotDrawings = {},
+    OffscreenDrawings = {},
     FallbackBoxes = {},
     FallbackDists = {},
     SmoothedBoxes = {},
@@ -231,6 +235,84 @@ local function get_skeleton_bones(model, centerWorld, head)
     return bones
 end
 
+local function clear_headdot_visuals()
+    for _, hPack in pairs(EspState.HeadDotDrawings) do
+        if hPack.circle then pcall(function() hPack.circle:Remove() end) end
+        if hPack.outline then pcall(function() hPack.outline:Remove() end) end
+    end
+    EspState.HeadDotDrawings = {}
+end
+
+local function hide_headdot_visuals()
+    for _, hPack in pairs(EspState.HeadDotDrawings) do
+        if hPack.circle then hPack.circle.Visible = false end
+        if hPack.outline then hPack.outline.Visible = false end
+    end
+end
+
+local function get_or_create_headdot_drawing(key)
+    local hPack = EspState.HeadDotDrawings[key]
+    if hPack then return hPack end
+
+    local outline = Drawing.new("Circle")
+    outline.Filled = false
+    outline.NumSides = 20
+    outline.Thickness = 3
+    outline.Color = Color3.fromRGB(0, 0, 0)
+    outline.Transparency = 0.8
+    outline.Visible = false
+
+    local circle = Drawing.new("Circle")
+    circle.Filled = true
+    circle.NumSides = 20
+    circle.Thickness = 1.5
+    circle.Color = EspState.BoxColor
+    circle.Transparency = 0.9
+    circle.Visible = false
+
+    hPack = { circle = circle, outline = outline }
+    EspState.HeadDotDrawings[key] = hPack
+    return hPack
+end
+
+local function clear_offscreen_visuals()
+    for _, oPack in pairs(EspState.OffscreenDrawings) do
+        if oPack.tri then pcall(function() oPack.tri:Remove() end) end
+        if oPack.outline then pcall(function() oPack.outline:Remove() end) end
+    end
+    EspState.OffscreenDrawings = {}
+end
+
+local function hide_offscreen_visuals()
+    for _, oPack in pairs(EspState.OffscreenDrawings) do
+        if oPack.tri then oPack.tri.Visible = false end
+        if oPack.outline then oPack.outline.Visible = false end
+    end
+end
+
+local function get_or_create_offscreen_drawing(key)
+    local oPack = EspState.OffscreenDrawings[key]
+    if oPack then return oPack end
+
+    local outline = Drawing.new("Triangle")
+    outline.Filled = false
+    outline.Thickness = 3
+    outline.Color = Color3.fromRGB(0, 0, 0)
+    outline.Transparency = 0.8
+    outline.Visible = false
+
+    local tri = Drawing.new("Triangle")
+    tri.Filled = true
+    tri.Thickness = 1.5
+    tri.Color = EspState.BoxColor
+    tri.Transparency = 0.92
+    tri.Visible = false
+
+    oPack = { tri = tri, outline = outline }
+    EspState.OffscreenDrawings[key] = oPack
+    return oPack
+end
+
 local function cleanup_esp_storage()
     if EspState.RenderConn then
         EspState.RenderConn:Disconnect()
@@ -240,6 +322,8 @@ local function cleanup_esp_storage()
     clear_dist_visuals()
     clear_tracer_visuals()
     clear_skeleton_visuals()
+    clear_headdot_visuals()
+    clear_offscreen_visuals()
 end
 
 local function normalize_team_value(val)
@@ -666,7 +750,13 @@ local function step_esp_features()
     if not EspState.SkeletonEnabled then
         hide_skeleton_visuals()
     end
-    if not EspState.BoxEnabled and not EspState.DistanceEnabled and not EspState.TracersEnabled and not EspState.SkeletonEnabled then
+    if not EspState.HeadDotEnabled then
+        hide_headdot_visuals()
+    end
+    if not EspState.OffscreenEnabled then
+        hide_offscreen_visuals()
+    end
+    if not EspState.BoxEnabled and not EspState.DistanceEnabled and not EspState.TracersEnabled and not EspState.SkeletonEnabled and not EspState.HeadDotEnabled and not EspState.OffscreenEnabled then
         return
     end
 
@@ -780,6 +870,88 @@ local function step_esp_features()
                 end
             end
 
+            -- 2c. Функция HeadDot (вкладка Esp)
+            if EspState.HeadDotEnabled and HAS_DRAWING then
+                local hPack = get_or_create_headdot_drawing(key)
+                if not validTarget or not centerWorld then
+                    hPack.circle.Visible = false
+                    hPack.outline.Visible = false
+                else
+                    local headPos = (head and head:IsA("BasePart")) and head.Position or (centerWorld + Vector3.new(0, 2.0, 0))
+                    local hScreen = cam:WorldToViewportPoint(headPos)
+                    if hScreen.Z > 0.1 then
+                        local radius = math.clamp(48 / math.max(hScreen.Z, 1), 3, 14)
+                        local pt = Vector2.new(hScreen.X, hScreen.Y)
+
+                        hPack.outline.Position = pt
+                        hPack.outline.Radius = radius
+                        hPack.outline.Visible = true
+
+                        hPack.circle.Position = pt
+                        hPack.circle.Radius = radius
+                        hPack.circle.Color = EspState.BoxColor
+                        hPack.circle.Visible = true
+                    else
+                        hPack.circle.Visible = false
+                        hPack.outline.Visible = false
+                    end
+                end
+            end
+
+            -- 2d. Функция Offscreen Arrows (вкладка Esp)
+            if EspState.OffscreenEnabled and HAS_DRAWING then
+                local oPack = get_or_create_offscreen_drawing(key)
+                if not validTarget or not centerWorld then
+                    oPack.tri.Visible = false
+                    oPack.outline.Visible = false
+                else
+                    local screenPt, onScreen = cam:WorldToViewportPoint(centerWorld)
+                    local isBehind = screenPt.Z <= 0.1
+                    local outOfBounds = onScreen == false
+                        or screenPt.X < 0 or screenPt.X > vp.X
+                        or screenPt.Y < 0 or screenPt.Y > vp.Y
+
+                    if isBehind or outOfBounds then
+                        local centerScreen = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+                        local target2D = Vector2.new(screenPt.X, screenPt.Y)
+                        if isBehind then
+                            target2D = centerScreen - (target2D - centerScreen)
+                        end
+                        local dir = target2D - centerScreen
+                        if dir.Magnitude < 1e-4 then
+                            dir = Vector2.new(0, -1)
+                        else
+                            dir = dir.Unit
+                        end
+
+                        local edgeMargin = 46
+                        local ringRx = math.max(vp.X * 0.5 - edgeMargin, 40)
+                        local ringRy = math.max(vp.Y * 0.5 - edgeMargin, 40)
+                        local tip = centerScreen + Vector2.new(dir.X * ringRx, dir.Y * ringRy)
+                        local perp = Vector2.new(-dir.Y, dir.X)
+                        local baseCenter = tip - dir * 14
+                        local halfW = 7
+                        local p1 = tip
+                        local p2 = baseCenter + perp * halfW
+                        local p3 = baseCenter - perp * halfW
+
+                        oPack.outline.PointA = p1
+                        oPack.outline.PointB = p2
+                        oPack.outline.PointC = p3
+                        oPack.outline.Visible = true
+
+                        oPack.tri.PointA = p1
+                        oPack.tri.PointB = p2
+                        oPack.tri.PointC = p3
+                        oPack.tri.Color = EspState.BoxColor
+                        oPack.tri.Visible = true
+                    else
+                        oPack.tri.Visible = false
+                        oPack.outline.Visible = false
+                    end
+                end
+            end
+
             -- 3. Отдельная функция Distance (вкладка Combat, сама по себе)
             if EspState.DistanceEnabled then
                 if not HAS_DRAWING then
@@ -831,6 +1003,20 @@ local function step_esp_features()
         end
     end
 
+    for key, hPack in pairs(EspState.HeadDotDrawings) do
+        if not activeKeys[key] or not EspState.HeadDotEnabled then
+            if hPack.circle then hPack.circle.Visible = false end
+            if hPack.outline then hPack.outline.Visible = false end
+        end
+    end
+
+    for key, oPack in pairs(EspState.OffscreenDrawings) do
+        if not activeKeys[key] or not EspState.OffscreenEnabled then
+            if oPack.tri then oPack.tri.Visible = false end
+            if oPack.outline then oPack.outline.Visible = false end
+        end
+    end
+
     for key, dPack in pairs(EspState.DistDrawings) do
         if not activeKeys[key] or not EspState.DistanceEnabled then
             if dPack.text then dPack.text.Visible = false end
@@ -844,7 +1030,7 @@ local function step_esp_features()
 end
 
 local function sync_esp_loop()
-    if EspState.BoxEnabled or EspState.DistanceEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled then
+    if EspState.BoxEnabled or EspState.DistanceEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled then
         if not EspState.RenderConn then
             EspState.RenderConn = RunService.RenderStepped:Connect(step_esp_features)
         end
@@ -857,6 +1043,8 @@ local function sync_esp_loop()
         hide_dist_visuals()
         hide_tracer_visuals()
         hide_skeleton_visuals()
+        hide_headdot_visuals()
+        hide_offscreen_visuals()
     end
 end
 
@@ -1308,6 +1496,158 @@ local function build_skeleton_module(parentPage, orderIndex)
     return card
 end
 
+local function build_headdot_module(parentPage, orderIndex)
+    local card = Instance.new("Frame")
+    card.Name = "HeadDotEspCard"
+    card.LayoutOrder = orderIndex or 6
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parentPage
+    add_corner(card, 8)
+    local cardStroke = add_stroke(card, Theme.Border, 1, 0.35)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -100, 0, 18)
+    title.Position = UDim2.new(0, 12, 0, 10)
+    title.BackgroundTransparency = 1
+    title.Text = "HeadDot"
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -100, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 33)
+    desc.BackgroundTransparency = 1
+    desc.Text = "Маркер головы соперника с масштабом по дистанции"
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "HeadDotToggle"
+    toggleBtn.Size = UDim2.new(0, 66, 0, 28)
+    toggleBtn.Position = UDim2.new(1, -76, 0.5, -14)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Theme.TextMuted
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = card
+    add_corner(toggleBtn, 6)
+    local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
+
+    local function sync_headdot_visual()
+        if EspState.HeadDotEnabled then
+            toggleBtn.Text = "ON"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(20, 68, 38) }, 0.14)
+            toggleBtn.TextColor3 = Theme.Success
+            toggleStroke.Color = Theme.Success
+            cardStroke.Color = Theme.Success
+            cardStroke.Transparency = 0.35
+        else
+            toggleBtn.Text = "OFF"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(28, 35, 48) }, 0.14)
+            toggleBtn.TextColor3 = Theme.TextMuted
+            toggleStroke.Color = Theme.Border
+            cardStroke.Color = Theme.Border
+            cardStroke.Transparency = 0.35
+        end
+    end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        EspState.HeadDotEnabled = not EspState.HeadDotEnabled
+        sync_headdot_visual()
+        sync_esp_loop()
+    end)
+
+    sync_headdot_visual()
+    return card
+end
+
+local function build_offscreen_module(parentPage, orderIndex)
+    local card = Instance.new("Frame")
+    card.Name = "OffscreenEspCard"
+    card.LayoutOrder = orderIndex or 7
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parentPage
+    add_corner(card, 8)
+    local cardStroke = add_stroke(card, Theme.Border, 1, 0.35)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -100, 0, 18)
+    title.Position = UDim2.new(0, 12, 0, 10)
+    title.BackgroundTransparency = 1
+    title.Text = "Offscreen"
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -100, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 33)
+    desc.BackgroundTransparency = 1
+    desc.Text = "Стрелки на врагов вне поля зрения экрана"
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "OffscreenToggle"
+    toggleBtn.Size = UDim2.new(0, 66, 0, 28)
+    toggleBtn.Position = UDim2.new(1, -76, 0.5, -14)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Theme.TextMuted
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = card
+    add_corner(toggleBtn, 6)
+    local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
+
+    local function sync_offscreen_visual()
+        if EspState.OffscreenEnabled then
+            toggleBtn.Text = "ON"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(20, 68, 38) }, 0.14)
+            toggleBtn.TextColor3 = Theme.Success
+            toggleStroke.Color = Theme.Success
+            cardStroke.Color = Theme.Success
+            cardStroke.Transparency = 0.35
+        else
+            toggleBtn.Text = "OFF"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(28, 35, 48) }, 0.14)
+            toggleBtn.TextColor3 = Theme.TextMuted
+            toggleStroke.Color = Theme.Border
+            cardStroke.Color = Theme.Border
+            cardStroke.Transparency = 0.35
+        end
+    end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        EspState.OffscreenEnabled = not EspState.OffscreenEnabled
+        sync_offscreen_visual()
+        sync_esp_loop()
+    end)
+
+    sync_offscreen_visual()
+    return card
+end
+
 local function build_box_esp_module(parentPage, orderIndex)
     local card = Instance.new("Frame")
     card.Name = "BoxEspCard"
@@ -1672,7 +2012,7 @@ local function build_main_window(rootGui)
     tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
     tagLayout.Parent = tagHolder
 
-    create_badge(tagHolder, "ESP v3.6", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "ESP v3.7", Theme.AccentSoft, Theme.Accent)
     create_badge(tagHolder, "ENEMY ONLY", Color3.fromRGB(18, 46, 32), Theme.Success)
 
     local minBtn = Instance.new("TextButton")
@@ -1738,7 +2078,7 @@ local function build_main_window(rootGui)
     pagesHost.Parent = contentWrap
 
     local tabs = {
-        { id = "ESP", label = "Esp", future = false, sub = "Box ESP, Tracers и Skeleton" },
+        { id = "ESP", label = "Esp", future = false, sub = "Box ESP, Tracers, Skeleton, HeadDot и Offscreen" },
         { id = "COMBAT", label = "Combat", future = false, sub = "Отдельная функция Distance (без Box)" },
         { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
         { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
@@ -1854,6 +2194,8 @@ local function build_main_window(rootGui)
             build_box_esp_module(page, 2)
             build_tracers_module(page, 4)
             build_skeleton_module(page, 5)
+            build_headdot_module(page, 6)
+            build_offscreen_module(page, 7)
         elseif tabInfo.id == "COMBAT" then
             build_distance_module(page, 2)
         else
