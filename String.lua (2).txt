@@ -38,6 +38,11 @@ local EspState = {
     SkeletonEnabled = false,
     HeadDotEnabled = false,
     OffscreenEnabled = false,
+    AimBotEnabled = false,
+    FovCircleEnabled = false,
+    FovRadius = 110,
+    AimColor = Color3.fromRGB(245, 158, 11),
+    AimSettingsOpen = false,
     BoxColor = Color3.fromRGB(34, 197, 94),
     EnemyOnly = true,
     SettingsOpen = false,
@@ -48,6 +53,8 @@ local EspState = {
     SkeletonDrawings = {},
     HeadDotDrawings = {},
     OffscreenDrawings = {},
+    FovOutlineDrawing = nil,
+    FovCircleDrawing = nil,
     FallbackBoxes = {},
     FallbackDists = {},
     SmoothedBoxes = {},
@@ -313,6 +320,125 @@ local function get_or_create_offscreen_drawing(key)
     return oPack
 end
 
+local function clear_fov_visuals()
+    if EspState.FovCircleDrawing then
+        pcall(function() EspState.FovCircleDrawing:Remove() end)
+        EspState.FovCircleDrawing = nil
+    end
+    if EspState.FovOutlineDrawing then
+        pcall(function() EspState.FovOutlineDrawing:Remove() end)
+        EspState.FovOutlineDrawing = nil
+    end
+end
+
+local function hide_fov_visuals()
+    if EspState.FovCircleDrawing then EspState.FovCircleDrawing.Visible = false end
+    if EspState.FovOutlineDrawing then EspState.FovOutlineDrawing.Visible = false end
+end
+
+local function ensure_fov_drawings()
+    if not HAS_DRAWING then return nil, nil end
+    if not EspState.FovOutlineDrawing then
+        local outC = Drawing.new("Circle")
+        outC.Filled = false
+        outC.NumSides = 64
+        outC.Thickness = 3
+        outC.Color = Color3.fromRGB(0, 0, 0)
+        outC.Transparency = 0.7
+        outC.Visible = false
+        EspState.FovOutlineDrawing = outC
+    end
+    if not EspState.FovCircleDrawing then
+        local inC = Drawing.new("Circle")
+        inC.Filled = false
+        inC.NumSides = 64
+        inC.Thickness = 1.6
+        inC.Color = EspState.AimColor
+        inC.Transparency = 0.92
+        inC.Visible = false
+        EspState.FovCircleDrawing = inC
+    end
+    return EspState.FovOutlineDrawing, EspState.FovCircleDrawing
+end
+
+local function get_aim_target_position(model, centerWorld, head)
+    if head and head:IsA("BasePart") then
+        return head.Position
+    end
+    if model and model.Parent then
+        local hPart = model:FindFirstChild("Head")
+        if hPart and hPart:IsA("BasePart") then
+            return hPart.Position
+        end
+    end
+    if centerWorld then
+        return centerWorld + Vector3.new(0, 1.65, 0)
+    end
+    return nil
+end
+
+local function step_fov_circle(cam, vp)
+    if not EspState.FovCircleEnabled or not HAS_DRAWING then
+        hide_fov_visuals()
+        return
+    end
+    local outC, inC = ensure_fov_drawings()
+    if not outC or not inC then return end
+
+    local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    local rad = math.clamp(EspState.FovRadius or 110, 24, 340)
+
+    outC.Position = center
+    outC.Radius = rad
+    outC.Visible = true
+
+    inC.Position = center
+    inC.Radius = rad
+    inC.Color = EspState.AimColor
+    inC.Visible = true
+end
+
+local function step_aimbot(cam, vp)
+    if not EspState.AimBotEnabled then return end
+    if not cam or not Workspace.CurrentCamera then return end
+
+    local screenCenter = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    local maxRadius = math.clamp(EspState.FovRadius or 110, 24, 340)
+    local bestWorldPos = nil
+    local bestDist2D = maxRadius
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and is_enemy_player(plr) then
+            local model = get_character_model(plr)
+            local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model)
+            local centerWorld = root and root.Position or fallbackPos
+            if alive and centerWorld then
+                local aimPos = get_aim_target_position(model, centerWorld, head)
+                if aimPos then
+                    local sp, onScreen = cam:WorldToViewportPoint(aimPos)
+                    if sp.Z > 0.1 and onScreen then
+                        local pt2D = Vector2.new(sp.X, sp.Y)
+                        local d2D = (pt2D - screenCenter).Magnitude
+                        if d2D <= bestDist2D then
+                            bestDist2D = d2D
+                            bestWorldPos = aimPos
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if bestWorldPos then
+        local camPos = cam.CFrame.Position
+        local desiredLook = (bestWorldPos - camPos)
+        if desiredLook.Magnitude > 1e-4 then
+            local targetCf = CFrame.lookAt(camPos, bestWorldPos)
+            cam.CFrame = cam.CFrame:Lerp(targetCf, 0.35)
+        end
+    end
+end
+
 local function cleanup_esp_storage()
     if EspState.RenderConn then
         EspState.RenderConn:Disconnect()
@@ -324,6 +450,7 @@ local function cleanup_esp_storage()
     clear_skeleton_visuals()
     clear_headdot_visuals()
     clear_offscreen_visuals()
+    clear_fov_visuals()
 end
 
 local function normalize_team_value(val)
@@ -756,7 +883,11 @@ local function step_esp_features()
     if not EspState.OffscreenEnabled then
         hide_offscreen_visuals()
     end
-    if not EspState.BoxEnabled and not EspState.DistanceEnabled and not EspState.TracersEnabled and not EspState.SkeletonEnabled and not EspState.HeadDotEnabled and not EspState.OffscreenEnabled then
+    if not EspState.FovCircleEnabled then
+        hide_fov_visuals()
+    end
+    local anyActive = EspState.BoxEnabled or EspState.DistanceEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled or EspState.AimBotEnabled or EspState.FovCircleEnabled
+    if not anyActive then
         return
     end
 
@@ -764,6 +895,9 @@ local function step_esp_features()
     local originPos = get_origin_position(cam)
     local vp = cam.ViewportSize
     local tracerStart = Vector2.new(vp.X * 0.5, vp.Y)
+
+    step_fov_circle(cam, vp)
+    step_aimbot(cam, vp)
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
@@ -1030,7 +1164,7 @@ local function step_esp_features()
 end
 
 local function sync_esp_loop()
-    if EspState.BoxEnabled or EspState.DistanceEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled then
+    if EspState.BoxEnabled or EspState.DistanceEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled or EspState.AimBotEnabled or EspState.FovCircleEnabled then
         if not EspState.RenderConn then
             EspState.RenderConn = RunService.RenderStepped:Connect(step_esp_features)
         end
@@ -1045,6 +1179,7 @@ local function sync_esp_loop()
         hide_skeleton_visuals()
         hide_headdot_visuals()
         hide_offscreen_visuals()
+        hide_fov_visuals()
     end
 end
 
@@ -1265,6 +1400,437 @@ local function create_future_card(parent, tabLabel, orderIndex)
     pillLbl.TextSize = 10
     pillLbl.Parent = pill
 
+    return card
+end
+
+local function build_fov_circle_module(parentPage, orderIndex)
+    local card = Instance.new("Frame")
+    card.Name = "FovCircleCard"
+    card.LayoutOrder = orderIndex or 4
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parentPage
+    add_corner(card, 8)
+    local cardStroke = add_stroke(card, Theme.Border, 1, 0.35)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -100, 0, 18)
+    title.Position = UDim2.new(0, 12, 0, 10)
+    title.BackgroundTransparency = 1
+    title.Text = "FOV Circle"
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -100, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 33)
+    desc.BackgroundTransparency = 1
+    desc.Text = "Отдельная функция: показ радиуса наводки на экране"
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "FovCircleToggle"
+    toggleBtn.Size = UDim2.new(0, 66, 0, 28)
+    toggleBtn.Position = UDim2.new(1, -76, 0.5, -14)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Theme.TextMuted
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = card
+    add_corner(toggleBtn, 6)
+    local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
+
+    local function sync_fov_visual()
+        if EspState.FovCircleEnabled then
+            toggleBtn.Text = "ON"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(20, 68, 38) }, 0.14)
+            toggleBtn.TextColor3 = Theme.Success
+            toggleStroke.Color = Theme.Success
+            cardStroke.Color = Theme.Success
+            cardStroke.Transparency = 0.35
+        else
+            toggleBtn.Text = "OFF"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(28, 35, 48) }, 0.14)
+            toggleBtn.TextColor3 = Theme.TextMuted
+            toggleStroke.Color = Theme.Border
+            cardStroke.Color = Theme.Border
+            cardStroke.Transparency = 0.35
+        end
+    end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        EspState.FovCircleEnabled = not EspState.FovCircleEnabled
+        sync_fov_visual()
+        sync_esp_loop()
+    end)
+
+    sync_fov_visual()
+    return card
+end
+
+local function build_aimbot_module(parentPage, orderIndex)
+    local card = Instance.new("Frame")
+    card.Name = "AimBotCard"
+    card.LayoutOrder = orderIndex or 2
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parentPage
+    add_corner(card, 8)
+    local cardStroke = add_stroke(card, Theme.Border, 1, 0.35)
+
+    local aimDot = Instance.new("Frame")
+    aimDot.Name = "AimColorPreview"
+    aimDot.Size = UDim2.new(0, 10, 0, 10)
+    aimDot.Position = UDim2.new(0, 12, 0, 15)
+    aimDot.BackgroundColor3 = EspState.AimColor
+    aimDot.BorderSizePixel = 0
+    aimDot.Parent = card
+    add_corner(aimDot, 5)
+    add_stroke(aimDot, Color3.fromRGB(255, 255, 255), 1, 0.4)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -165, 0, 18)
+    title.Position = UDim2.new(0, 28, 0, 10)
+    title.BackgroundTransparency = 1
+    title.Text = "AimBot"
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -165, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 33)
+    desc.BackgroundTransparency = 1
+    desc.Text = "Автонаводка на цель в радиусе FOV"
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    local cfgBtn = Instance.new("TextButton")
+    cfgBtn.Name = "AimSettingsBtn"
+    cfgBtn.Size = UDim2.new(0, 64, 0, 28)
+    cfgBtn.Position = UDim2.new(1, -146, 0.5, -14)
+    cfgBtn.BackgroundColor3 = Color3.fromRGB(26, 33, 46)
+    cfgBtn.Text = "НАСТР."
+    cfgBtn.TextColor3 = Theme.TextPrimary
+    cfgBtn.Font = Enum.Font.GothamBold
+    cfgBtn.TextSize = 10
+    cfgBtn.BorderSizePixel = 0
+    cfgBtn.AutoButtonColor = false
+    cfgBtn.Parent = card
+    add_corner(cfgBtn, 6)
+    local cfgStroke = add_stroke(cfgBtn, Theme.Border, 1, 0.25)
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "AimBotToggle"
+    toggleBtn.Size = UDim2.new(0, 66, 0, 28)
+    toggleBtn.Position = UDim2.new(1, -76, 0.5, -14)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Theme.TextMuted
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = card
+    add_corner(toggleBtn, 6)
+    local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
+
+    local panel = Instance.new("Frame")
+    panel.Name = "AimBotSettingsPanel"
+    panel.LayoutOrder = (orderIndex or 2) + 1
+    panel.Size = UDim2.new(1, 0, 0, 174)
+    panel.BackgroundColor3 = Color3.fromRGB(16, 20, 29)
+    panel.BorderSizePixel = 0
+    panel.Visible = EspState.AimSettingsOpen
+    panel.Parent = parentPage
+    add_corner(panel, 8)
+    add_stroke(panel, Theme.Border, 1, 0.25)
+    add_padding(panel, 10, 12, 10, 12)
+
+    local pTitle = Instance.new("TextLabel")
+    pTitle.Size = UDim2.new(1, -74, 0, 16)
+    pTitle.Position = UDim2.new(0, 0, 0, 0)
+    pTitle.BackgroundTransparency = 1
+    pTitle.Text = "НАСТРОЙКА AIMBOT (ЦВЕТ И КРУГ)"
+    pTitle.TextColor3 = Theme.TextPrimary
+    pTitle.Font = Enum.Font.GothamBold
+    pTitle.TextSize = 11
+    pTitle.TextXAlignment = Enum.TextXAlignment.Left
+    pTitle.Parent = panel
+
+    local hexLbl = Instance.new("TextLabel")
+    hexLbl.Size = UDim2.new(0, 74, 0, 16)
+    hexLbl.Position = UDim2.new(1, -74, 0, 0)
+    hexLbl.BackgroundTransparency = 1
+    hexLbl.Text = "#F59E0B"
+    hexLbl.TextColor3 = EspState.AimColor
+    hexLbl.Font = Enum.Font.Code
+    hexLbl.TextSize = 11
+    hexLbl.TextXAlignment = Enum.TextXAlignment.Right
+    hexLbl.Parent = panel
+
+    local presetsRow = Instance.new("Frame")
+    presetsRow.Size = UDim2.new(1, 0, 0, 26)
+    presetsRow.Position = UDim2.new(0, 0, 0, 20)
+    presetsRow.BackgroundTransparency = 1
+    presetsRow.Parent = panel
+
+    local pLayout = Instance.new("UIListLayout")
+    pLayout.FillDirection = Enum.FillDirection.Horizontal
+    pLayout.Padding = UDim.new(0, 6)
+    pLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    pLayout.Parent = presetsRow
+
+    local rgbSetters = {}
+
+    local function apply_aim_color(newColor, skipSliders)
+        EspState.AimColor = newColor
+        aimDot.BackgroundColor3 = newColor
+        hexLbl.TextColor3 = newColor
+        local r = math.floor(newColor.R * 255 + 0.5)
+        local g = math.floor(newColor.G * 255 + 0.5)
+        local b = math.floor(newColor.B * 255 + 0.5)
+        hexLbl.Text = string.format("#%02X%02X%02X", r, g, b)
+        if not skipSliders then
+            if rgbSetters.R then rgbSetters.R(r) end
+            if rgbSetters.G then rgbSetters.G(g) end
+            if rgbSetters.B then rgbSetters.B(b) end
+        end
+    end
+
+    for _, preset in ipairs(ColorPresets) do
+        local pBtn = Instance.new("TextButton")
+        pBtn.Size = UDim2.new(0, 48, 0, 22)
+        pBtn.BackgroundColor3 = preset.color
+        pBtn.Text = preset.name
+        pBtn.TextColor3 = (preset.name == "White") and Color3.fromRGB(15, 23, 42) or Color3.fromRGB(255, 255, 255)
+        pBtn.Font = Enum.Font.GothamBold
+        pBtn.TextSize = 9
+        pBtn.BorderSizePixel = 0
+        pBtn.AutoButtonColor = false
+        pBtn.Parent = presetsRow
+        add_corner(pBtn, 5)
+        add_stroke(pBtn, Color3.fromRGB(0, 0, 0), 1, 0.45)
+
+        pBtn.MouseButton1Click:Connect(function()
+            apply_aim_color(preset.color, false)
+        end)
+    end
+
+    local aimRgb = {
+        R = math.floor(EspState.AimColor.R * 255 + 0.5),
+        G = math.floor(EspState.AimColor.G * 255 + 0.5),
+        B = math.floor(EspState.AimColor.B * 255 + 0.5),
+    }
+
+    local rgbCh = {
+        { key = "R", label = "R", col = Color3.fromRGB(239, 68, 68), y = 52 },
+        { key = "G", label = "G", col = Color3.fromRGB(34, 197, 94), y = 74 },
+        { key = "B", label = "B", col = Color3.fromRGB(59, 130, 246), y = 96 },
+    }
+
+    for _, ch in ipairs(rgbCh) do
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, 18)
+        row.Position = UDim2.new(0, 0, 0, ch.y)
+        row.BackgroundTransparency = 1
+        row.Parent = panel
+
+        local chLbl = Instance.new("TextLabel")
+        chLbl.Size = UDim2.new(0, 16, 1, 0)
+        chLbl.BackgroundTransparency = 1
+        chLbl.Text = ch.label
+        chLbl.TextColor3 = ch.col
+        chLbl.Font = Enum.Font.GothamBold
+        chLbl.TextSize = 10
+        chLbl.TextXAlignment = Enum.TextXAlignment.Left
+        chLbl.Parent = row
+
+        local valLbl = Instance.new("TextLabel")
+        valLbl.Size = UDim2.new(0, 34, 1, 0)
+        valLbl.Position = UDim2.new(1, -34, 0, 0)
+        valLbl.BackgroundTransparency = 1
+        valLbl.Text = tostring(aimRgb[ch.key])
+        valLbl.TextColor3 = Theme.TextMuted
+        valLbl.Font = Enum.Font.Code
+        valLbl.TextSize = 10
+        valLbl.TextXAlignment = Enum.TextXAlignment.Right
+        valLbl.Parent = row
+
+        local track = Instance.new("TextButton")
+        track.Size = UDim2.new(1, -58, 0, 9)
+        track.Position = UDim2.new(0, 20, 0.5, -4.5)
+        track.BackgroundColor3 = Color3.fromRGB(27, 34, 48)
+        track.Text = ""
+        track.BorderSizePixel = 0
+        track.AutoButtonColor = false
+        track.Parent = row
+        add_corner(track, 4)
+
+        local fill = Instance.new("Frame")
+        fill.Size = UDim2.new(aimRgb[ch.key] / 255, 0, 1, 0)
+        fill.BackgroundColor3 = ch.col
+        fill.BorderSizePixel = 0
+        fill.Parent = track
+        add_corner(fill, 4)
+
+        local function set_ch(v)
+            v = math.clamp(math.floor(v + 0.5), 0, 255)
+            aimRgb[ch.key] = v
+            valLbl.Text = tostring(v)
+            fill.Size = UDim2.new(v / 255, 0, 1, 0)
+        end
+        rgbSetters[ch.key] = set_ch
+
+        local sliding = false
+        local function upd_x(sx)
+            local rel = math.clamp((sx - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+            set_ch(rel * 255)
+            apply_aim_color(Color3.fromRGB(aimRgb.R, aimRgbRgb_G or aimRgb.G, aimRgb.B), true)
+        end
+
+        track.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                sliding = true
+                upd_x(input.Position.X)
+            end
+        end)
+        UserInputService.InputChanged:Connect(function(input)
+            if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                upd_x(input.Position.X)
+            end
+        end)
+        UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                sliding = false
+            end
+        end)
+    end
+
+    -- Ползунок размера круга FOV внутри настроек AimBot
+    local fovRow = Instance.new("Frame")
+    fovRow.Size = UDim2.new(1, 0, 0, 22)
+    fovRow.Position = UDim2.new(0, 0, 0, 124)
+    fovRow.BackgroundTransparency = 1
+    fovRow.Parent = panel
+
+    local fovLbl = Instance.new("TextLabel")
+    fovLbl.Size = UDim2.new(0, 62, 1, 0)
+    fovLbl.BackgroundTransparency = 1
+    fovLbl.Text = "КРУГ FOV"
+    fovLbl.TextColor3 = Theme.Accent
+    fovLbl.Font = Enum.Font.GothamBold
+    fovLbl.TextSize = 10
+    fovLbl.TextXAlignment = Enum.TextXAlignment.Left
+    fovLbl.Parent = fovRow
+
+    local fovValLbl = Instance.new("TextLabel")
+    fovValLbl.Size = UDim2.new(0, 42, 1, 0)
+    fovValLbl.Position = UDim2.new(1, -42, 0, 0)
+    fovValLbl.BackgroundTransparency = 1
+    fovValLbl.Text = tostring(EspState.FovRadius) .. "px"
+    fovValLbl.TextColor3 = Theme.TextPrimary
+    fovValLbl.Font = Enum.Font.Code
+    fovValLbl.TextSize = 10
+    fovValLbl.TextXAlignment = Enum.TextXAlignment.Right
+    fovValLbl.Parent = fovRow
+
+    local fovTrack = Instance.new("TextButton")
+    fovTrack.Size = UDim2.new(1, -112, 0, 10)
+    fovTrack.Position = UDim2.new(0, 66, 0.5, -5)
+    fovTrack.BackgroundColor3 = Color3.fromRGB(27, 34, 48)
+    fovTrack.Text = ""
+    fovTrack.BorderSizePixel = 0
+    fovTrack.AutoButtonColor = false
+    fovTrack.Parent = fovRow
+    add_corner(fovTrack, 5)
+
+    local fovRatio = (EspState.FovRadius - 24) / (340 - 24)
+    local fovFill = Instance.new("Frame")
+    fovFill.Size = UDim2.new(math.clamp(fovRatio, 0, 1), 0, 1, 0)
+    fovFill.BackgroundColor3 = Theme.Accent
+    fovFill.BorderSizePixel = 0
+    fovFill.Parent = fovTrack
+    add_corner(fovFill, 5)
+
+    local slidingFov = false
+    local function upd_fov(sx)
+        local rel = math.clamp((sx - fovTrack.AbsolutePosition.X) / math.max(fovTrack.AbsoluteSize.X, 1), 0, 1)
+        local rad = math.floor(24 + rel * (340 - 24) + 0.5)
+        EspState.FovRadius = rad
+        fovValLbl.Text = tostring(rad) .. "px"
+        fovFill.Size = UDim2.new((rad - 24) / (340 - 24), 0, 1, 0)
+    end
+
+    fovTrack.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            slidingFov = true
+            upd_fov(input.Position.X)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if slidingFov and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            upd_fov(input.Position.X)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            slidingFov = false
+        end
+    end)
+
+    local function sync_aim_visual()
+        if EspState.AimBotEnabled then
+            toggleBtn.Text = "ON"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(20, 68, 38) }, 0.14)
+            toggleBtn.TextColor3 = Theme.Success
+            toggleStroke.Color = Theme.Success
+            cardStroke.Color = Theme.Success
+            cardStroke.Transparency = 0.35
+        else
+            toggleBtn.Text = "OFF"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(28, 35, 48) }, 0.14)
+            toggleBtn.TextColor3 = Theme.TextMuted
+            toggleStroke.Color = Theme.Border
+            cardStroke.Color = Theme.Border
+            cardStroke.Transparency = 0.35
+        end
+    end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        EspState.AimBotEnabled = not EspState.AimBotEnabled
+        sync_aim_visual()
+        sync_esp_loop()
+    end)
+
+    cfgBtn.MouseButton1Click:Connect(function()
+        EspState.AimSettingsOpen = not EspState.AimSettingsOpen
+        panel.Visible = EspState.AimSettingsOpen
+        tween_props(cfgBtn, {
+            BackgroundColor3 = EspState.AimSettingsOpen and Theme.AccentSoft or Color3.fromRGB(26, 33, 46),
+        }, 0.14)
+        cfgBtn.TextColor3 = EspState.AimSettingsOpen and Theme.Accent or Theme.TextPrimary
+        cfgStroke.Color = EspState.AimSettingsOpen and Theme.Accent or Theme.Border
+    end)
+
+    sync_aim_visual()
     return card
 end
 
@@ -2012,7 +2578,7 @@ local function build_main_window(rootGui)
     tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
     tagLayout.Parent = tagHolder
 
-    create_badge(tagHolder, "ESP v3.7", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "COMBAT v3.8", Theme.AccentSoft, Theme.Accent)
     create_badge(tagHolder, "ENEMY ONLY", Color3.fromRGB(18, 46, 32), Theme.Success)
 
     local minBtn = Instance.new("TextButton")
@@ -2079,7 +2645,7 @@ local function build_main_window(rootGui)
 
     local tabs = {
         { id = "ESP", label = "Esp", future = false, sub = "Box ESP, Tracers, Skeleton, HeadDot и Offscreen" },
-        { id = "COMBAT", label = "Combat", future = false, sub = "Отдельная функция Distance (без Box)" },
+        { id = "COMBAT", label = "Combat", future = false, sub = "AimBot, FOV Circle и Distance — отдельные функции" },
         { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
         { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
         { id = "MISC", label = "Misc", future = true, sub = "Раздел в разработке" },
@@ -2197,7 +2763,9 @@ local function build_main_window(rootGui)
             build_headdot_module(page, 6)
             build_offscreen_module(page, 7)
         elseif tabInfo.id == "COMBAT" then
-            build_distance_module(page, 2)
+            build_aimbot_module(page, 2)
+            build_fov_circle_module(page, 4)
+            build_distance_module(page, 5)
         else
             create_future_card(page, tabInfo.label, 2)
         end
