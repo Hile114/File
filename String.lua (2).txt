@@ -33,6 +33,7 @@ local ColorPresets = {
 
 local EspState = {
     BoxEnabled = false,
+    DistanceEnabled = false,
     BoxColor = Color3.fromRGB(34, 197, 94),
     EnemyOnly = true,
     SettingsOpen = false,
@@ -63,6 +64,7 @@ local function clear_visual_objects()
     for _, pack in pairs(EspState.Drawings) do
         if pack.box then pcall(function() pack.box:Remove() end) end
         if pack.outline then pcall(function() pack.outline:Remove() end) end
+        if pack.distText then pcall(function() pack.distText:Remove() end) end
     end
     EspState.Drawings = {}
 
@@ -135,13 +137,12 @@ local function is_enemy_player(plr)
         return myTeam ~= plTeam
     end
 
-    return true
+    return false
 end
 
 local function get_character_model(plr)
     if not plr then return nil end
 
-    -- 1. Активные модели в Workspace.Characters
     local charsFolder = Workspace:FindFirstChild("Characters")
     if charsFolder then
         local byName = charsFolder:FindFirstChild(plr.Name)
@@ -155,7 +156,6 @@ local function get_character_model(plr)
         end
     end
 
-    -- 2. Отфильтрованные/скрытые по PVS модели в ReplicatedStorage._PVS_CulledCharacters
     local pvsFolder = ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters")
     if pvsFolder then
         local culled = pvsFolder:FindFirstChild(plr.Name)
@@ -164,7 +164,6 @@ local function get_character_model(plr)
         end
     end
 
-    -- 3. Резервно Player.Character
     if plr.Character and plr.Character:IsA("Model") then
         return plr.Character
     end
@@ -237,6 +236,21 @@ local function get_model_parts_and_alive(plr, model)
     return nil, nil, false, nil
 end
 
+-- Расчёт дистанции от камеры / позиции локального игрока до цели (в метрах; 1 студ ~ 0.28 м, но для наглядности даём в метрах studs * 0.28 и студах)
+local function get_origin_position(cam)
+    local myModel = get_character_model(LocalPlayer)
+    if myModel and myModel.Parent then
+        local myRoot = myModel:FindFirstChild("HumanoidRootPart")
+            or myModel:FindFirstChild("Torso")
+            or myModel:FindFirstChild("UpperTorso")
+            or myModel.PrimaryPart
+        if myRoot and myRoot:IsA("BasePart") then
+            return myRoot.Position
+        end
+    end
+    return cam and cam.CFrame.Position or Vector3.zero
+end
+
 local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "function") and type(Drawing.new) == "function"
 
 local function get_or_create_drawing_box(key)
@@ -257,14 +271,31 @@ local function get_or_create_drawing_box(key)
     box.Transparency = 1
     box.Visible = false
 
-    pack = { box = box, outline = outline }
+    local distText = Drawing.new("Text")
+    distText.Text = ""
+    distText.Size = 13
+    distText.Center = false
+    distText.Outline = true
+    distText.OutlineColor = Color3.fromRGB(0, 0, 0)
+    distText.Color = Color3.fromRGB(255, 255, 255)
+    distText.Transparency = 1
+    distText.Visible = false
+
+    pack = { box = box, outline = outline, distText = distText }
     EspState.Drawings[key] = pack
     return pack
 end
 
-local function update_fallback_billboard(key, root, show)
+local function update_fallback_billboard(key, root, distMeters, showBox, showDist)
     local fb = EspState.FallbackBoxes[key]
-    if not show or not root then
+    if not showBox and not showDist then
+        if fb and fb.gui then
+            fb.gui.Enabled = false
+        end
+        return
+    end
+
+    if not root then
         if fb and fb.gui then
             fb.gui.Enabled = false
         end
@@ -282,6 +313,7 @@ local function update_fallback_billboard(key, root, show)
         bg.Parent = root
 
         local frame = Instance.new("Frame")
+        frame.Name = "BoxFrame"
         frame.Size = UDim2.new(1, 0, 1, 0)
         frame.BackgroundTransparency = 1
         frame.BorderSizePixel = 0
@@ -304,11 +336,30 @@ local function update_fallback_billboard(key, root, show)
         innerStroke.Thickness = 1.5
         innerStroke.Parent = inner
 
-        fb = { gui = bg, stroke = innerStroke }
+        local dLbl = Instance.new("TextLabel")
+        dLbl.Name = "DistSideLabel"
+        dLbl.Size = UDim2.new(0, 72, 0, 18)
+        dLbl.Position = UDim2.new(1, 4, 0, 2)
+        dLbl.BackgroundTransparency = 1
+        dLbl.Text = ""
+        dLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+        dLbl.TextStrokeTransparency = 0.15
+        dLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+        dLbl.Font = Enum.Font.GothamBold
+        dLbl.TextSize = 11
+        dLbl.TextXAlignment = Enum.TextXAlignment.Left
+        dLbl.Parent = bg
+
+        fb = { gui = bg, boxFrame = frame, stroke = innerStroke, distLbl = dLbl }
         EspState.FallbackBoxes[key] = fb
     end
 
+    fb.boxFrame.Visible = showBox
     fb.stroke.Color = EspState.BoxColor
+    fb.distLbl.Visible = showDist
+    if showDist and distMeters then
+        fb.distLbl.Text = string.format("%dm", math.floor(distMeters + 0.5))
+    end
     fb.gui.Enabled = true
 end
 
@@ -316,6 +367,7 @@ local function hide_all_boxes()
     for _, pack in pairs(EspState.Drawings) do
         if pack.box then pack.box.Visible = false end
         if pack.outline then pack.outline.Visible = false end
+        if pack.distText then pack.distText.Visible = false end
     end
     for _, fb in pairs(EspState.FallbackBoxes) do
         if fb.gui then fb.gui.Enabled = false end
@@ -325,12 +377,13 @@ end
 local function step_box_esp()
     local cam = Workspace.CurrentCamera
     if not cam then return end
-    if not EspState.BoxEnabled then
+    if not EspState.BoxEnabled and not EspState.DistanceEnabled then
         hide_all_boxes()
         return
     end
 
     local activeKeys = {}
+    local originPos = get_origin_position(cam)
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
@@ -340,15 +393,23 @@ local function step_box_esp()
             local model = get_character_model(plr)
             local root, head, alive, fallbackPos = get_model_parts_and_alive(plr, model)
             local validTarget = alive and is_enemy_player(plr)
+            local centerWorld = root and root.Position or fallbackPos
+            local distMeters = centerWorld and ((centerWorld - originPos).Magnitude * 0.28) or nil
 
             if not HAS_DRAWING then
-                update_fallback_billboard(key, root, validTarget)
+                update_fallback_billboard(
+                    key,
+                    root,
+                    distMeters,
+                    validTarget and EspState.BoxEnabled,
+                    validTarget and EspState.DistanceEnabled
+                )
             else
                 local pack = get_or_create_drawing_box(key)
-                local centerWorld = root and root.Position or fallbackPos
                 if not validTarget or not centerWorld then
                     pack.box.Visible = false
                     pack.outline.Visible = false
+                    pack.distText.Visible = false
                 else
                     local topPos = head and (head.Position + Vector3.new(0, 0.85, 0)) or (centerWorld + Vector3.new(0, 2.7, 0))
                     local botPos = centerWorld - Vector3.new(0, 3.1, 0)
@@ -363,17 +424,32 @@ local function step_box_esp()
                         local x = root2D.X - width * 0.5
                         local y = top2D.Y
 
-                        pack.outline.Position = Vector2.new(x, y)
-                        pack.outline.Size = Vector2.new(width, height)
-                        pack.outline.Visible = true
+                        if EspState.BoxEnabled then
+                            pack.outline.Position = Vector2.new(x, y)
+                            pack.outline.Size = Vector2.new(width, height)
+                            pack.outline.Visible = true
 
-                        pack.box.Position = Vector2.new(x, y)
-                        pack.box.Size = Vector2.new(width, height)
-                        pack.box.Color = EspState.BoxColor
-                        pack.box.Visible = true
+                            pack.box.Position = Vector2.new(x, y)
+                            pack.box.Size = Vector2.new(width, height)
+                            pack.box.Color = EspState.BoxColor
+                            pack.box.Visible = true
+                        else
+                            pack.box.Visible = false
+                            pack.outline.Visible = false
+                        end
+
+                        if EspState.DistanceEnabled and distMeters then
+                            pack.distText.Text = string.format("%dm", math.floor(distMeters + 0.5))
+                            pack.distText.Color = EspState.BoxColor
+                            pack.distText.Position = Vector2.new(x + width + 4, y + 1)
+                            pack.distText.Visible = true
+                        else
+                            pack.distText.Visible = false
+                        end
                     else
                         pack.box.Visible = false
                         pack.outline.Visible = false
+                        pack.distText.Visible = false
                     end
                 end
             end
@@ -384,6 +460,7 @@ local function step_box_esp()
         if not activeKeys[key] then
             if pack.box then pack.box.Visible = false end
             if pack.outline then pack.outline.Visible = false end
+            if pack.distText then pack.distText.Visible = false end
         end
     end
     for key, fb in pairs(EspState.FallbackBoxes) do
@@ -393,17 +470,18 @@ local function step_box_esp()
     end
 end
 
-local function start_esp_loop()
-    if EspState.RenderConn then return end
-    EspState.RenderConn = RunService.RenderStepped:Connect(step_box_esp)
-end
-
-local function stop_esp_loop()
-    if EspState.RenderConn then
-        EspState.RenderConn:Disconnect()
-        EspState.RenderConn = nil
+local function sync_esp_loop()
+    if EspState.BoxEnabled or EspState.DistanceEnabled then
+        if not EspState.RenderConn then
+            EspState.RenderConn = RunService.RenderStepped:Connect(step_box_esp)
+        end
+    else
+        if EspState.RenderConn then
+            EspState.RenderConn:Disconnect()
+            EspState.RenderConn = nil
+        end
+        hide_all_boxes()
     end
-    hide_all_boxes()
 end
 
 local function get_gui_root()
@@ -623,6 +701,82 @@ local function create_future_card(parent, tabLabel, orderIndex)
     pillLbl.TextSize = 10
     pillLbl.Parent = pill
 
+    return card
+end
+
+local function build_distance_module(parentPage, orderIndex)
+    local card = Instance.new("Frame")
+    card.Name = "DistanceEspCard"
+    card.LayoutOrder = orderIndex or 2
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parentPage
+    add_corner(card, 8)
+    local cardStroke = add_stroke(card, Theme.Border, 1, 0.35)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -100, 0, 18)
+    title.Position = UDim2.new(0, 12, 0, 10)
+    title.BackgroundTransparency = 1
+    title.Text = "Distance"
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -100, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 33)
+    desc.BackgroundTransparency = 1
+    desc.Text = "Показывает дистанцию (в метрах) сбоку от соперников"
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "DistanceToggle"
+    toggleBtn.Size = UDim2.new(0, 66, 0, 28)
+    toggleBtn.Position = UDim2.new(1, -76, 0.5, -14)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Theme.TextMuted
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = card
+    add_corner(toggleBtn, 6)
+    local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
+
+    local function sync_dist_visual()
+        if EspState.DistanceEnabled then
+            toggleBtn.Text = "ON"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(20, 68, 38) }, 0.14)
+            toggleBtn.TextColor3 = Theme.Success
+            toggleStroke.Color = Theme.Success
+            cardStroke.Color = Theme.Success
+            cardStroke.Transparency = 0.35
+        else
+            toggleBtn.Text = "OFF"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(28, 35, 48) }, 0.14)
+            toggleBtn.TextColor3 = Theme.TextMuted
+            toggleStroke.Color = Theme.Border
+            cardStroke.Color = Theme.Border
+            cardStroke.Transparency = 0.35
+        end
+    end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        EspState.DistanceEnabled = not EspState.DistanceEnabled
+        sync_dist_visual()
+        sync_esp_loop()
+    end)
+
+    sync_dist_visual()
     return card
 end
 
@@ -897,11 +1051,7 @@ local function build_box_esp_module(parentPage, orderIndex)
     toggleBtn.MouseButton1Click:Connect(function()
         EspState.BoxEnabled = not EspState.BoxEnabled
         sync_toggle_visual()
-        if EspState.BoxEnabled then
-            start_esp_loop()
-        else
-            stop_esp_loop()
-        end
+        sync_esp_loop()
     end)
 
     cfgBtn.MouseButton1Click:Connect(function()
@@ -994,7 +1144,7 @@ local function build_main_window(rootGui)
     tagLayout.VerticalAlignment = Enum.VerticalAlignment.Center
     tagLayout.Parent = tagHolder
 
-    create_badge(tagHolder, "ESP v3.1", Theme.AccentSoft, Theme.Accent)
+    create_badge(tagHolder, "ESP v3.2", Theme.AccentSoft, Theme.Accent)
     create_badge(tagHolder, "ENEMY ONLY", Color3.fromRGB(18, 46, 32), Theme.Success)
 
     local minBtn = Instance.new("TextButton")
@@ -1036,17 +1186,14 @@ local function build_main_window(rootGui)
     contentWrap.BackgroundTransparency = 1
     contentWrap.Parent = main
 
-    local sidebar = Instance.new("ScrollingFrame")
+    -- Фиксированный левый сайдбар без скролла и с явными координатами кнопок
+    local sidebar = Instance.new("Frame")
     sidebar.Name = "Sidebar"
     sidebar.Size = UDim2.new(0, 152, 1, 0)
+    sidebar.Position = UDim2.new(0, 0, 0, 0)
     sidebar.BackgroundColor3 = Theme.BgSidebar
     sidebar.BorderSizePixel = 0
-    sidebar.ScrollBarThickness = 2
-    sidebar.ScrollBarImageColor3 = Theme.Accent
-    sidebar.CanvasSize = UDim2.new(0, 0, 0, 0)
-    sidebar.AutomaticCanvasSize = Enum.AutomaticSize.Y
     sidebar.Parent = contentWrap
-    add_padding(sidebar, 8, 8, 8, 8)
 
     local sideDivider = Instance.new("Frame")
     sideDivider.Size = UDim2.new(0, 1, 1, 0)
@@ -1055,11 +1202,6 @@ local function build_main_window(rootGui)
     sideDivider.BackgroundTransparency = 0.35
     sideDivider.BorderSizePixel = 0
     sideDivider.Parent = sidebar
-
-    local navList = Instance.new("UIListLayout")
-    navList.Padding = UDim.new(0, 5)
-    navList.SortOrder = Enum.SortOrder.LayoutOrder
-    navList.Parent = sidebar
 
     local pagesHost = Instance.new("Frame")
     pagesHost.Name = "PagesHost"
@@ -1070,7 +1212,7 @@ local function build_main_window(rootGui)
 
     local tabs = {
         { id = "ESP", label = "Esp", future = false, sub = "2D Box ESP по соперникам и настройка цвета" },
-        { id = "COMBAT", label = "Combat", future = true, sub = "Раздел в разработке" },
+        { id = "COMBAT", label = "Combat", future = false, sub = "Дистанция до соперников и модули боя" },
         { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
         { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
         { id = "MISC", label = "Misc", future = true, sub = "Раздел в разработке" },
@@ -1103,11 +1245,14 @@ local function build_main_window(rootGui)
         end
     end
 
+    local curY = 8
     for idx, tabInfo in ipairs(tabs) do
+        local btnH = tabInfo.future and 42 or 36
         local navBtn = Instance.new("TextButton")
         navBtn.Name = "Tab_" .. tabInfo.id
         navBtn.LayoutOrder = idx
-        navBtn.Size = UDim2.new(1, 0, 0, tabInfo.future and 44 or 34)
+        navBtn.Size = UDim2.new(1, -16, 0, btnH)
+        navBtn.Position = UDim2.new(0, 8, 0, curY)
         navBtn.BackgroundColor3 = Theme.BgCard
         navBtn.Text = ""
         navBtn.BorderSizePixel = 0
@@ -1115,6 +1260,8 @@ local function build_main_window(rootGui)
         navBtn.Parent = sidebar
         add_corner(navBtn, 7)
         local nStroke = add_stroke(navBtn, Theme.Border, 1, 0.55)
+
+        curY = curY + btnH + 5
 
         local indicator = Instance.new("Frame")
         indicator.Size = UDim2.new(0, 3, 0, 18)
@@ -1127,7 +1274,7 @@ local function build_main_window(rootGui)
 
         local nLabel = Instance.new("TextLabel")
         nLabel.Size = UDim2.new(1, -20, 0, 16)
-        nLabel.Position = UDim2.new(0, 16, 0, tabInfo.future and 4 or 9)
+        nLabel.Position = UDim2.new(0, 16, 0, tabInfo.future and 4 or 10)
         nLabel.BackgroundTransparency = 1
         nLabel.Text = tabInfo.label
         nLabel.TextColor3 = tabInfo.future and Theme.TextMuted or Theme.TextPrimary
@@ -1139,7 +1286,7 @@ local function build_main_window(rootGui)
         if tabInfo.future then
             local fSub = Instance.new("TextLabel")
             fSub.Size = UDim2.new(1, -20, 0, 14)
-            fSub.Position = UDim2.new(0, 16, 0, 22)
+            fSub.Position = UDim2.new(0, 16, 0, 21)
             fSub.BackgroundTransparency = 1
             fSub.Text = "В будущем"
             fSub.TextColor3 = Color3.fromRGB(110, 122, 144)
@@ -1178,6 +1325,8 @@ local function build_main_window(rootGui)
 
         if tabInfo.id == "ESP" then
             build_box_esp_module(page, 2)
+        elseif tabInfo.id == "COMBAT" then
+            build_distance_module(page, 2)
         else
             create_future_card(page, tabInfo.label, 2)
         end
