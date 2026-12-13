@@ -305,6 +305,201 @@ local function get_or_create_offscreen_drawing(key)
     return oPack
 end
 
+local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "function") and type(Drawing.new) == "function"
+
+local function normalize_team_value(val)
+    if val == nil then return nil end
+    if typeof(val) == "BrickColor" then
+        return string.lower(val.Name)
+    end
+    if typeof(val) == "Team" then
+        return string.lower(val.Name)
+    end
+    return string.lower(tostring(val))
+end
+local function get_player_team(plr)
+    if not plr then return nil end
+
+    local attrKeys = { "Team", "TeamId", "Side", "Faction", "Squad" }
+    for _, key in ipairs(attrKeys) do
+        local a = plr:GetAttribute(key)
+        if a ~= nil and tostring(a) ~= "" then
+            return normalize_team_value(a)
+        end
+    end
+
+    if plr.Team ~= nil then
+        return normalize_team_value(plr.Team)
+    end
+
+    for _, key in ipairs(attrKeys) do
+        local v = plr:FindFirstChild(key)
+        if v and v:IsA("ValueBase") and v.Value ~= nil and tostring(v.Value) ~= "" then
+            return normalize_team_value(v.Value)
+        end
+    end
+
+    if plr.TeamColor ~= nil and not plr.Neutral then
+        return normalize_team_value(plr.TeamColor)
+    end
+
+    return nil
+end
+local function is_enemy_player(plr)
+    if not plr or plr == LocalPlayer then
+        return false
+    end
+    if not EspState.EnemyOnly then
+        return true
+    end
+
+    local myTeam = get_player_team(LocalPlayer)
+    local plTeam = get_player_team(plr)
+
+    if myTeam and plTeam then
+        return myTeam ~= plTeam
+    end
+
+    return false
+end
+local function find_model_in_container(container, plr)
+    if not container or not plr then return nil end
+    local byName = container:FindFirstChild(plr.Name)
+    if byName and byName:IsA("Model") then
+        return byName
+    end
+    for _, child in ipairs(container:GetChildren()) do
+        if child:IsA("Model") then
+            if child.Name == plr.Name or child:GetAttribute("UserId") == plr.UserId or child:GetAttribute("PlayerName") == plr.Name then
+                return child
+            end
+        end
+    end
+    return nil
+end
+local function get_character_model(plr)
+    if not plr then return nil end
+
+    local m1 = find_model_in_container(Workspace:FindFirstChild("Characters"), plr)
+    if m1 then return m1 end
+
+    local m2 = find_model_in_container(ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters"), plr)
+    if m2 then return m2 end
+
+    local m3 = find_model_in_container(Workspace, plr)
+    if m3 then return m3 end
+
+    if plr.Character and plr.Character:IsA("Model") then
+        return plr.Character
+    end
+
+    return nil
+end
+local function parse_vec3_attr(val)
+    if typeof(val) == "Vector3" then
+        return val
+    end
+    if typeof(val) == "CFrame" then
+        return val.Position
+    end
+    if type(val) == "string" then
+        local x, y, z = string.match(val, "^%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*$")
+        if x and y and z then
+            return Vector3.new(tonumber(x), tonumber(y), tonumber(z))
+        end
+    end
+    return nil
+end
+local function estimate_pos_from_spawn_attr(plr)
+    if not plr then return nil end
+    local keys = { "PresentationSpawnPosition", "LastPosition", "Position", "SpawnPosition", "ServerPosition" }
+    for _, k in ipairs(keys) do
+        local v = parse_vec3_attr(plr:GetAttribute(k))
+        if v then
+            return v
+        end
+    end
+    return nil
+end
+local function is_player_dead(plr, model)
+    if plr then
+        if plr:GetAttribute("Dead") == true or plr:GetAttribute("IsDead") == true then
+            return true
+        end
+        local hpAttr = plr:GetAttribute("Health")
+        if type(hpAttr) == "number" and hpAttr <= 0 then
+            return true
+        end
+    end
+
+    if model and model.Parent then
+        if model:GetAttribute("Dead") == true or model:GetAttribute("IsDead") == true then
+            return true
+        end
+        local mHp = model:GetAttribute("Health") or model:GetAttribute("HP")
+        if type(mHp) == "number" and mHp <= 0 then
+            return true
+        end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then
+            return true
+        end
+    end
+
+    return false
+end
+local function get_model_parts_and_alive(plr, model)
+    if not plr then
+        return nil, nil, false, nil
+    end
+
+    if is_player_dead(plr, model) then
+        return nil, nil, false, nil
+    end
+
+    if model and model.Parent then
+        local root = model:FindFirstChild("HumanoidRootPart")
+            or model:FindFirstChild("Torso")
+            or model:FindFirstChild("UpperTorso")
+            or model.PrimaryPart
+
+        local head = model:FindFirstChild("Head")
+        if head and not head:IsA("BasePart") then
+            head = nil
+        end
+
+        if root and root:IsA("BasePart") then
+            return root, head, true, nil
+        end
+
+        local okPiv, piv = pcall(function() return model:GetPivot() end)
+        if okPiv and typeof(piv) == "CFrame" and piv.Position.Magnitude > 0.1 then
+            return nil, head, true, piv.Position
+        end
+    end
+
+    local spawnPos = estimate_pos_from_spawn_attr(plr)
+    if spawnPos then
+        return nil, nil, true, spawnPos
+    end
+
+    return nil, nil, false, nil
+end
+local function get_aim_target_position(model, centerWorld, head)
+    if head and head:IsA("BasePart") then
+        return head.Position
+    end
+    if model and model.Parent then
+        local hPart = model:FindFirstChild("Head")
+        if hPart and hPart:IsA("BasePart") then
+            return hPart.Position
+        end
+    end
+    if centerWorld then
+        return centerWorld + Vector3.new(0, 1.65, 0)
+    end
+    return nil
+end
 local function clear_fov_visuals()
     if EspState.FovCircleDrawing then
         pcall(function() EspState.FovCircleDrawing:Remove() end)
@@ -346,21 +541,6 @@ local function ensure_fov_drawings()
     return EspState.FovOutlineDrawing, EspState.FovCircleDrawing
 end
 
-local function get_aim_target_position(model, centerWorld, head)
-    if head and head:IsA("BasePart") then
-        return head.Position
-    end
-    if model and model.Parent then
-        local hPart = model:FindFirstChild("Head")
-        if hPart and hPart:IsA("BasePart") then
-            return hPart.Position
-        end
-    end
-    if centerWorld then
-        return centerWorld + Vector3.new(0, 1.65, 0)
-    end
-    return nil
-end
 
 local function step_fov_circle(cam, vp)
     if not EspState.FovCircleEnabled or not HAS_DRAWING then
@@ -448,192 +628,14 @@ local function cleanup_esp_storage()
     clear_fov_visuals()
 end
 
-local function normalize_team_value(val)
-    if val == nil then return nil end
-    if typeof(val) == "BrickColor" then
-        return string.lower(val.Name)
-    end
-    if typeof(val) == "Team" then
-        return string.lower(val.Name)
-    end
-    return string.lower(tostring(val))
-end
 
-local function get_player_team(plr)
-    if not plr then return nil end
 
-    local attrKeys = { "Team", "TeamId", "Side", "Faction", "Squad" }
-    for _, key in ipairs(attrKeys) do
-        local a = plr:GetAttribute(key)
-        if a ~= nil and tostring(a) ~= "" then
-            return normalize_team_value(a)
-        end
-    end
 
-    if plr.Team ~= nil then
-        return normalize_team_value(plr.Team)
-    end
 
-    for _, key in ipairs(attrKeys) do
-        local v = plr:FindFirstChild(key)
-        if v and v:IsA("ValueBase") and v.Value ~= nil and tostring(v.Value) ~= "" then
-            return normalize_team_value(v.Value)
-        end
-    end
 
-    if plr.TeamColor ~= nil and not plr.Neutral then
-        return normalize_team_value(plr.TeamColor)
-    end
 
-    return nil
-end
 
-local function is_enemy_player(plr)
-    if not plr or plr == LocalPlayer then
-        return false
-    end
-    if not EspState.EnemyOnly then
-        return true
-    end
 
-    local myTeam = get_player_team(LocalPlayer)
-    local plTeam = get_player_team(plr)
-
-    if myTeam and plTeam then
-        return myTeam ~= plTeam
-    end
-
-    return false
-end
-
-local function find_model_in_container(container, plr)
-    if not container or not plr then return nil end
-    local byName = container:FindFirstChild(plr.Name)
-    if byName and byName:IsA("Model") then
-        return byName
-    end
-    for _, child in ipairs(container:GetChildren()) do
-        if child:IsA("Model") then
-            if child.Name == plr.Name or child:GetAttribute("UserId") == plr.UserId or child:GetAttribute("PlayerName") == plr.Name then
-                return child
-            end
-        end
-    end
-    return nil
-end
-
-local function get_character_model(plr)
-    if not plr then return nil end
-
-    local m1 = find_model_in_container(Workspace:FindFirstChild("Characters"), plr)
-    if m1 then return m1 end
-
-    local m2 = find_model_in_container(ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters"), plr)
-    if m2 then return m2 end
-
-    local m3 = find_model_in_container(Workspace, plr)
-    if m3 then return m3 end
-
-    if plr.Character and plr.Character:IsA("Model") then
-        return plr.Character
-    end
-
-    return nil
-end
-
-local function parse_vec3_attr(val)
-    if typeof(val) == "Vector3" then
-        return val
-    end
-    if typeof(val) == "CFrame" then
-        return val.Position
-    end
-    if type(val) == "string" then
-        local x, y, z = string.match(val, "^%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*$")
-        if x and y and z then
-            return Vector3.new(tonumber(x), tonumber(y), tonumber(z))
-        end
-    end
-    return nil
-end
-
-local function estimate_pos_from_spawn_attr(plr)
-    if not plr then return nil end
-    local keys = { "PresentationSpawnPosition", "LastPosition", "Position", "SpawnPosition", "ServerPosition" }
-    for _, k in ipairs(keys) do
-        local v = parse_vec3_attr(plr:GetAttribute(k))
-        if v then
-            return v
-        end
-    end
-    return nil
-end
-
-local function is_player_dead(plr, model)
-    if plr then
-        if plr:GetAttribute("Dead") == true or plr:GetAttribute("IsDead") == true then
-            return true
-        end
-        local hpAttr = plr:GetAttribute("Health")
-        if type(hpAttr) == "number" and hpAttr <= 0 then
-            return true
-        end
-    end
-
-    if model and model.Parent then
-        if model:GetAttribute("Dead") == true or model:GetAttribute("IsDead") == true then
-            return true
-        end
-        local mHp = model:GetAttribute("Health") or model:GetAttribute("HP")
-        if type(mHp) == "number" and mHp <= 0 then
-            return true
-        end
-        local hum = model:FindFirstChildOfClass("Humanoid")
-        if hum and hum.Health <= 0 then
-            return true
-        end
-    end
-
-    return false
-end
-
-local function get_model_parts_and_alive(plr, model)
-    if not plr then
-        return nil, nil, false, nil
-    end
-
-    if is_player_dead(plr, model) then
-        return nil, nil, false, nil
-    end
-
-    if model and model.Parent then
-        local root = model:FindFirstChild("HumanoidRootPart")
-            or model:FindFirstChild("Torso")
-            or model:FindFirstChild("UpperTorso")
-            or model.PrimaryPart
-
-        local head = model:FindFirstChild("Head")
-        if head and not head:IsA("BasePart") then
-            head = nil
-        end
-
-        if root and root:IsA("BasePart") then
-            return root, head, true, nil
-        end
-
-        local okPiv, piv = pcall(function() return model:GetPivot() end)
-        if okPiv and typeof(piv) == "CFrame" and piv.Position.Magnitude > 0.1 then
-            return nil, head, true, piv.Position
-        end
-    end
-
-    local spawnPos = estimate_pos_from_spawn_attr(plr)
-    if spawnPos then
-        return nil, nil, true, spawnPos
-    end
-
-    return nil, nil, false, nil
-end
 
 local function get_origin_position(cam)
     local myModel = get_character_model(LocalPlayer)
@@ -648,8 +650,6 @@ local function get_origin_position(cam)
     end
     return cam and cam.CFrame.Position or Vector3.zero
 end
-
-local HAS_DRAWING = (type(Drawing) == "table" or type(Drawing) == "function") and type(Drawing.new) == "function"
 
 local function get_or_create_box_drawing(key)
     local pack = EspState.BoxDrawings[key]
@@ -1648,7 +1648,7 @@ local function build_aimbot_module(parentPage, orderIndex)
         local function upd_x(sx)
             local rel = math.clamp((sx - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
             set_ch(rel * 255)
-            apply_aim_color(Color3.fromRGB(aimRgb.R, aimRgbRgb_G or aimRgb.G, aimRgb.B), true)
+            apply_aim_color(Color3.fromRGB(aimRgb.R, aimRgb.G, aimRgb.B), true)
         end
 
         track.InputBegan:Connect(function(input)
