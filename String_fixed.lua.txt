@@ -55,6 +55,13 @@ local EspState = {
     FovCircleDrawing = nil,
     FallbackBoxes = {},
     SmoothedBoxes = {},
+    EdgeJumpEnabled = false,
+    BunnyHopEnabled = false,
+    AutoJumpEnabled = false,
+    MovementConn = nil,
+    BhopLastJump = 0,
+    EdgeJumpCooldown = 0,
+    AutoJumpCooldown = 0,
 }
 
 local MenuState = {
@@ -620,6 +627,10 @@ local function cleanup_esp_storage()
         EspState.RenderConn:Disconnect()
         EspState.RenderConn = nil
     end
+    if EspState.MovementConn then
+        EspState.MovementConn:Disconnect()
+        EspState.MovementConn = nil
+    end
     clear_box_visuals()
     clear_tracer_visuals()
     clear_skeleton_visuals()
@@ -1054,6 +1065,109 @@ local function step_esp_features()
         if not activeKeys[key] or not EspState.OffscreenEnabled then
             if oPack.tri then oPack.tri.Visible = false end
             if oPack.outline then oPack.outline.Visible = false end
+        end
+    end
+end
+
+
+local function get_local_hum_and_root()
+    local model = get_character_model(LocalPlayer)
+    if not model or not model.Parent then return nil, nil, nil end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    local root = model:FindFirstChild("HumanoidRootPart")
+        or model:FindFirstChild("Torso")
+        or model:FindFirstChild("UpperTorso")
+        or model.PrimaryPart
+    if not hum or not root or not root:IsA("BasePart") then
+        return nil, nil, nil
+    end
+    return model, hum, root
+end
+
+local function step_movement_features(dt)
+    if not (EspState.EdgeJumpEnabled or EspState.BunnyHopEnabled or EspState.AutoJumpEnabled) then
+        return
+    end
+
+    local model, hum, root = get_local_hum_and_root()
+    if not model or not hum or not root then return end
+    if hum.Health <= 0 then return end
+
+    local now = os.clock()
+    if EspState.EdgeJumpCooldown > 0 then
+        EspState.EdgeJumpCooldown = math.max(0, EspState.EdgeJumpCooldown - dt)
+    end
+    if EspState.AutoJumpCooldown > 0 then
+        EspState.AutoJumpCooldown = math.max(0, EspState.AutoJumpCooldown - dt)
+    end
+
+    local moveDir = hum.MoveDirection
+    local horizSpeed = Vector3.new(root.AssemblyLinearVelocity.X, 0, root.AssemblyLinearVelocity.Z).Magnitude
+    local grounded = hum.FloorMaterial ~= Enum.Material.Air
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = { model }
+
+    -- 1. Edge Jump (прыжок с края)
+    if EspState.EdgeJumpEnabled and grounded and EspState.EdgeJumpCooldown <= 0 then
+        local dir = moveDir.Magnitude > 0.05 and moveDir.Unit or root.CFrame.LookVector.Unit
+        local horizDir = Vector3.new(dir.X, 0, dir.Z)
+        if horizDir.Magnitude > 0.05 then
+            horizDir = horizDir.Unit
+            local underNow = Workspace:Raycast(root.Position, Vector3.new(0, -4.2, 0), rayParams)
+            local aheadPos = root.Position + horizDir * 3.2
+            local underAhead = Workspace:Raycast(aheadPos, Vector3.new(0, -4.6, 0), rayParams)
+            if underNow and not underAhead then
+                hum:ChangeState(Enum.HumanoidStateType.Jumping)
+                hum.Jump = true
+                EspState.EdgeJumpCooldown = 0.28
+            end
+        end
+    end
+
+    -- 2. Bunny Hop (распрыжка)
+    if EspState.BunnyHopEnabled then
+        local jumpHeld = UserInputService:IsKeyDown(Enum.KeyCode.Space) or hum.Jump
+        if grounded and (moveDir.Magnitude > 0.05 or jumpHeld) and (now - EspState.BhopLastJump) >= 0.14 then
+            EspState.BhopLastJump = now
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            hum.Jump = true
+            local boostDir = moveDir.Magnitude > 0.05 and moveDir.Unit or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z).Unit
+            if boostDir.Magnitude > 0.05 then
+                local newSpeed = math.clamp(math.max(horizSpeed * 1.12, hum.WalkSpeed * 1.25), hum.WalkSpeed, 42)
+                root.AssemblyLinearVelocity = Vector3.new(
+                    boostDir.X * newSpeed,
+                    math.max(root.AssemblyLinearVelocity.Y, hum.JumpPower > 0 and hum.JumpPower or 50),
+                    boostDir.Z * newSpeed
+                )
+            end
+        end
+    end
+
+    -- 3. Auto Jump (авто прыжок перед препятствиями / при движении)
+    if EspState.AutoJumpEnabled and grounded and moveDir.Magnitude > 0.08 and EspState.AutoJumpCooldown <= 0 then
+        local horizDir = Vector3.new(moveDir.X, 0, moveDir.Z).Unit
+        local lowRay = Workspace:Raycast(root.Position + Vector3.new(0, -1.2, 0), horizDir * 2.8, rayParams)
+        local highRay = Workspace:Raycast(root.Position + Vector3.new(0, 2.2, 0), horizDir * 2.8, rayParams)
+        if lowRay and not highRay then
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            hum.Jump = true
+            EspState.AutoJumpCooldown = 0.25
+        end
+    end
+end
+
+local function sync_movement_loop()
+    local needMove = EspState.EdgeJumpEnabled or EspState.BunnyHopEnabled or EspState.AutoJumpEnabled
+    if needMove then
+        if not EspState.MovementConn then
+            EspState.MovementConn = RunService.Heartbeat:Connect(step_movement_features)
+        end
+    else
+        if EspState.MovementConn then
+            EspState.MovementConn:Disconnect()
+            EspState.MovementConn = nil
         end
     end
 end
@@ -2321,6 +2435,114 @@ local function build_box_esp_module(parentPage, orderIndex)
     return card
 end
 
+
+local function create_simple_toggle_card(parentPage, name, orderIndex, titleText, descText, getter, setter)
+    local card = Instance.new("Frame")
+    card.Name = name
+    card.LayoutOrder = orderIndex or 2
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parentPage
+    add_corner(card, 8)
+    local cardStroke = add_stroke(card, Theme.Border, 1, 0.35)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -100, 0, 18)
+    title.Position = UDim2.new(0, 12, 0, 10)
+    title.BackgroundTransparency = 1
+    title.Text = titleText
+    title.TextColor3 = Theme.TextPrimary
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local desc = Instance.new("TextLabel")
+    desc.Size = UDim2.new(1, -100, 0, 16)
+    desc.Position = UDim2.new(0, 12, 0, 33)
+    desc.BackgroundTransparency = 1
+    desc.Text = descText
+    desc.TextColor3 = Theme.TextMuted
+    desc.Font = Enum.Font.Gotham
+    desc.TextSize = 10
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+    desc.Parent = card
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = name .. "_Toggle"
+    toggleBtn.Size = UDim2.new(0, 66, 0, 28)
+    toggleBtn.Position = UDim2.new(1, -76, 0.5, -14)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(28, 35, 48)
+    toggleBtn.Text = "OFF"
+    toggleBtn.TextColor3 = Theme.TextMuted
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = card
+    add_corner(toggleBtn, 6)
+    local toggleStroke = add_stroke(toggleBtn, Theme.Border, 1, 0.25)
+
+    local function sync_visual()
+        if getter() then
+            toggleBtn.Text = "ON"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(20, 68, 38) }, 0.14)
+            toggleBtn.TextColor3 = Theme.Success
+            toggleStroke.Color = Theme.Success
+            cardStroke.Color = Theme.Success
+            cardStroke.Transparency = 0.35
+        else
+            toggleBtn.Text = "OFF"
+            tween_props(toggleBtn, { BackgroundColor3 = Color3.fromRGB(28, 35, 48) }, 0.14)
+            toggleBtn.TextColor3 = Theme.TextMuted
+            toggleStroke.Color = Theme.Border
+            cardStroke.Color = Theme.Border
+            cardStroke.Transparency = 0.35
+        end
+    end
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        setter(not getter())
+        sync_visual()
+        sync_movement_loop()
+    end)
+
+    sync_visual()
+    return card
+end
+
+local function build_other_module(parentPage, startOrder)
+    local o = startOrder or 2
+    create_simple_toggle_card(
+        parentPage,
+        "EdgeJumpCard",
+        o,
+        "Edge Jump (Прыжок с края)",
+        "Автоматически прыгает перед самым краем уступа/платформы",
+        function() return EspState.EdgeJumpEnabled end,
+        function(v) EspState.EdgeJumpEnabled = v end
+    )
+    create_simple_toggle_card(
+        parentPage,
+        "BunnyHopCard",
+        o + 1,
+        "Bunny Hop",
+        "Распрыжка с плавным ускорением при каждом прыжке",
+        function() return EspState.BunnyHopEnabled end,
+        function(v) EspState.BunnyHopEnabled = v end
+    )
+    create_simple_toggle_card(
+        parentPage,
+        "AutoJumpCard",
+        o + 2,
+        "Auto Jump (Авто прыжок)",
+        "Автопрыжок перед препятствиями во время движения",
+        function() return EspState.AutoJumpEnabled end,
+        function(v) EspState.AutoJumpEnabled = v end
+    )
+end
+
 local function build_main_window(rootGui)
     local main = Instance.new("Frame")
     main.Name = "BloxStrikeHub"
@@ -2465,6 +2687,7 @@ local function build_main_window(rootGui)
     local tabs = {
         { id = "ESP", label = "Esp", future = false, sub = "Box ESP, Tracers, Skeleton, HeadDot и Offscreen" },
         { id = "COMBAT", label = "Combat", future = false, sub = "AimBot и FOV Circle — две отдельные функции" },
+        { id = "OTHER", label = "Other", future = false, sub = "Edge Jump, Bunny Hop и Auto Jump" },
         { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
         { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
         { id = "MISC", label = "Misc", future = true, sub = "Раздел в разработке" },
@@ -2584,6 +2807,8 @@ local function build_main_window(rootGui)
         elseif tabInfo.id == "COMBAT" then
             build_aimbot_module(page, 2)
             build_fov_circle_module(page, 4)
+        elseif tabInfo.id == "OTHER" then
+            build_other_module(page, 2)
         else
             create_future_card(page, tabInfo.label, 2)
         end
