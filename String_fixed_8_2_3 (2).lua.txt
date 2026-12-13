@@ -662,7 +662,7 @@ local function is_target_visible(camPos, aimPos, targetModel)
 end
 
 
--- Поиск лучшей видимой цели внутри круга FOV без автонаводки камеры
+-- Поиск лучшей видимой цели внутри круга FOV
 local function find_best_fov_target(activeCam)
     if not activeCam then return nil end
     local activeVp = activeCam.ViewportSize
@@ -697,13 +697,40 @@ local function find_best_fov_target(activeCam)
     return bestWorldPos
 end
 
--- Silent Aim: камера НЕ наводится автоматически; при выстреле перенаправляем выстрел/пулю к цели в FOV
+local AimBotLatchedTargetPos = nil
+local AimBotWasShooting = false
+local SilentAimLatchedTargetPos = nil
+local SilentAimLastShotClock = 0
+
+local function get_character_aim_origin(model, camPos)
+    if model and model.Parent then
+        local root = model:FindFirstChild("HumanoidRootPart")
+            or model:FindFirstChild("Torso")
+            or model:FindFirstChild("UpperTorso")
+            or model.PrimaryPart
+        if root and root:IsA("BasePart") then
+            return root.Position + Vector3.new(0, 1.35, 0)
+        end
+    end
+    return camPos
+end
+
+-- Silent Aim: при выстреле перенаправляем пулю/луч/снаряд к цели в круге FOV
 local function apply_silent_aim_shot()
     if not EspState.SilentAimEnabled then return end
     local activeCam = Workspace.CurrentCamera
     if not activeCam then return end
 
-    local targetPos = find_best_fov_target(activeCam)
+    local now = os.clock()
+    local freshTarget = find_best_fov_target(activeCam)
+    if freshTarget then
+        SilentAimLatchedTargetPos = freshTarget
+        SilentAimLastShotClock = now
+    elseif (now - SilentAimLastShotClock) > 0.30 then
+        SilentAimLatchedTargetPos = nil
+    end
+
+    local targetPos = freshTarget or SilentAimLatchedTargetPos
     if not targetPos then return end
 
     local camPos = activeCam.CFrame.Position
@@ -712,37 +739,55 @@ local function apply_silent_aim_shot()
     local unitDir = dirToTarget.Unit
 
     local myModel = get_character_model(LocalPlayer)
+    local shotOrigin = get_character_aim_origin(myModel, camPos)
+
     if myModel and myModel.Parent then
         local tool = myModel:FindFirstChildOfClass("Tool")
         if tool then
-            -- Обновляем возможные векторы/позиции прицеливания в атрибутах или объектах оружия без поворота камеры
             pcall(function()
                 if tool:GetAttribute("AimPos") ~= nil then tool:SetAttribute("AimPos", targetPos) end
                 if tool:GetAttribute("TargetPos") ~= nil then tool:SetAttribute("TargetPos", targetPos) end
+                if tool:GetAttribute("HitPos") ~= nil then tool:SetAttribute("HitPos", targetPos) end
                 if tool:GetAttribute("AimDir") ~= nil then tool:SetAttribute("AimDir", unitDir) end
                 for _, desc in ipairs(tool:GetDescendants()) do
-                    if desc:IsA("Vector3Value") and (string.find(string.lower(desc.Name), "aim") or string.find(string.lower(desc.Name), "target") or string.find(string.lower(desc.Name), "hit")) then
-                        desc.Value = targetPos
+                    if desc:IsA("Vector3Value") then
+                        local lname = string.lower(desc.Name)
+                        if string.find(lname, "aim") or string.find(lname, "target") or string.find(lname, "hit") or string.find(lname, "mouse") then
+                            desc.Value = targetPos
+                        end
                     end
                 end
             end)
         end
     end
 
-    -- Ищем активные/свежие снаряды или лучи в Workspace и направляем к цели в FOV
-    for _, obj in ipairs(Workspace:GetChildren()) do
+    local function redirect_projectile_part(obj)
         if obj:IsA("BasePart") and not obj.Anchored then
             local n = string.lower(obj.Name)
-            if string.find(n, "bullet") or string.find(n, "projectile") or string.find(n, "slug") or string.find(n, "tracer") then
-                local distFromOrigin = (obj.Position - camPos).Magnitude
-                if distFromOrigin < 25 then
-                    local speed = math.max(obj.AssemblyLinearVelocity.Magnitude, 120)
+            if string.find(n, "bullet") or string.find(n, "projectile") or string.find(n, "slug") or string.find(n, "tracer") or string.find(n, "pellet") or string.find(n, "dart") or string.find(n, "bolt") then
+                local distFromCam = (obj.Position - camPos).Magnitude
+                local distFromChar = (obj.Position - shotOrigin).Magnitude
+                if distFromCam < 55 or distFromChar < 55 then
+                    local speed = math.max(obj.AssemblyLinearVelocity.Magnitude, 150)
                     pcall(function()
-                        obj.CFrame = CFrame.lookAt(obj.Position, targetPos)
-                        obj.AssemblyLinearVelocity = (targetPos - obj.Position).Unit * speed
+                        local aimDir = (targetPos - obj.Position)
+                        if aimDir.Magnitude > 1e-4 then
+                            obj.CFrame = CFrame.lookAt(obj.Position, targetPos)
+                            obj.AssemblyLinearVelocity = aimDir.Unit * speed
+                        end
                     end)
                 end
             end
+        end
+    end
+
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        redirect_projectile_part(obj)
+    end
+    local projFolder = Workspace:FindFirstChild("Projectiles") or Workspace:FindFirstChild("Bullets") or Workspace:FindFirstChild("Debris") or Workspace:FindFirstChild("Ignore")
+    if projFolder then
+        for _, obj in ipairs(projFolder:GetDescendants()) do
+            redirect_projectile_part(obj)
         end
     end
 end
@@ -754,8 +799,16 @@ local function sync_silent_aim_hook()
             SilentAimFireConn = UserInputService.InputBegan:Connect(function(input, gp)
                 if not EspState.SilentAimEnabled then return end
                 if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                    local activeCam = Workspace.CurrentCamera
+                    if activeCam then
+                        local tPos = find_best_fov_target(activeCam)
+                        if tPos then
+                            SilentAimLatchedTargetPos = tPos
+                            SilentAimLastShotClock = os.clock()
+                        end
+                    end
                     task.defer(function()
-                        for _ = 1, 3 do
+                        for _ = 1, 8 do
                             if not EspState.SilentAimEnabled then break end
                             apply_silent_aim_shot()
                             RunService.Heartbeat:Wait()
@@ -769,6 +822,7 @@ local function sync_silent_aim_hook()
             SilentAimFireConn:Disconnect()
             SilentAimFireConn = nil
         end
+        SilentAimLatchedTargetPos = nil
     end
 end
 
@@ -788,31 +842,51 @@ local function step_anti_aim(cam)
 
     AntiAimPhase = (AntiAimPhase + 0.35) % (math.pi * 2)
     local pos = root.Position
-    -- Скрываем реальный хитбокс/ориентацию персонажа поворотом корневой части без увода камеры игрока
     local spinYaw = math.pi + math.sin(AntiAimPhase) * 0.65
     pcall(function()
         root.CFrame = CFrame.new(pos) * CFrame.Angles(0, spinYaw, 0)
     end)
 end
 
+-- Aim Bot: при выстреле наводим камеру туда, где стреляем (в цель в FOV), удерживая наводку пока зажат огонь
 local function step_aimbot(cam, vp)
-    if not EspState.AimBotEnabled then return end
-    if not is_player_shooting() then return end
+    if not EspState.AimBotEnabled then
+        AimBotLatchedTargetPos = nil
+        AimBotWasShooting = false
+        return
+    end
+
+    local shooting = is_player_shooting()
+    if not shooting then
+        AimBotLatchedTargetPos = nil
+        AimBotWasShooting = false
+        return
+    end
+
     local activeCam = Workspace.CurrentCamera or cam
     if not activeCam then return end
 
-    local camPos = activeCam.CFrame.Position
-    local bestWorldPos = find_best_fov_target(activeCam)
+    if not AimBotWasShooting then
+        AimBotLatchedTargetPos = find_best_fov_target(activeCam)
+        AimBotWasShooting = true
+    else
+        local fresh = find_best_fov_target(activeCam)
+        if fresh then
+            AimBotLatchedTargetPos = fresh
+        end
+    end
 
-    if bestWorldPos then
-        local desiredLook = (bestWorldPos - camPos)
-        if desiredLook.Magnitude > 1e-4 then
-            local currentLook = activeCam.CFrame.LookVector
-            local targetLook = desiredLook.Unit
-            local blendedLook = currentLook:Lerp(targetLook, 0.78)
-            if blendedLook.Magnitude > 1e-4 then
-                activeCam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit)
-            end
+    local targetPos = AimBotLatchedTargetPos
+    if not targetPos then return end
+
+    local camPos = activeCam.CFrame.Position
+    local desiredLook = targetPos - camPos
+    if desiredLook.Magnitude > 1e-4 then
+        local currentLook = activeCam.CFrame.LookVector
+        local targetLook = desiredLook.Unit
+        local blendedLook = currentLook:Lerp(targetLook, 0.92)
+        if blendedLook.Magnitude > 1e-4 then
+            activeCam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit)
         end
     end
 end
@@ -1047,6 +1121,9 @@ local function step_esp_features()
 
     step_fov_circle(cam, vp)
     step_aimbot(cam, vp)
+    if EspState.SilentAimEnabled and is_player_shooting() then
+        apply_silent_aim_shot()
+    end
     step_anti_aim(cam)
 
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -2198,6 +2275,35 @@ local function build_silent_aim_module(parentPage, orderIndex)
     add_corner(cfgBtn, 6)
     local cfgStroke = add_stroke(cfgBtn, Theme.Border, 1, 0.25)
 
+    local fovMiniBtn = Instance.new("TextButton")
+    fovMiniBtn.Name = "SilentFovCircleBtn"
+    fovMiniBtn.Size = UDim2.new(0, 52, 0, 28)
+    fovMiniBtn.Position = UDim2.new(1, -204, 0.5, -14)
+    fovMiniBtn.BackgroundColor3 = EspState.FovCircleEnabled and Color3.fromRGB(20, 68, 38) or Color3.fromRGB(26, 33, 46)
+    fovMiniBtn.Text = "FOV"
+    fovMiniBtn.TextColor3 = EspState.FovCircleEnabled and Theme.Success or Theme.TextMuted
+    fovMiniBtn.Font = Enum.Font.GothamBold
+    fovMiniBtn.TextSize = 10
+    fovMiniBtn.BorderSizePixel = 0
+    fovMiniBtn.AutoButtonColor = false
+    fovMiniBtn.Parent = card
+    add_corner(fovMiniBtn, 6)
+    local fovMiniStroke = add_stroke(fovMiniBtn, EspState.FovCircleEnabled and Theme.Success or Theme.Border, 1, 0.25)
+
+    fovMiniBtn.MouseButton1Click:Connect(function()
+        EspState.FovCircleEnabled = not EspState.FovCircleEnabled
+        fovMiniBtn.TextColor3 = EspState.FovCircleEnabled and Theme.Success or Theme.TextMuted
+        fovMiniStroke.Color = EspState.FovCircleEnabled and Theme.Success or Theme.Border
+        tween_props(fovMiniBtn, {
+            BackgroundColor3 = EspState.FovCircleEnabled and Color3.fromRGB(20, 68, 38) or Color3.fromRGB(26, 33, 46),
+        }, 0.14)
+        sync_esp_loop()
+    end)
+
+    cfgBtn.Position = UDim2.new(1, -146, 0.5, -14)
+    title.Size = UDim2.new(1, -220, 0, 18)
+    desc.Size = UDim2.new(1, -220, 0, 16)
+
     local toggleBtn = Instance.new("TextButton")
     toggleBtn.Name = "SilentAimToggle"
     toggleBtn.Size = UDim2.new(0, 66, 0, 28)
@@ -3325,7 +3431,7 @@ local function mount_blox_strike_menu()
     MenuState.Gui = sg
     build_main_window(sg)
 
-    local launchCmd = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Hile114/File/refs/heads/main/String_fixed_8_2_3.lua%20(2).txt?v=" .. tostring(os.clock())))()'
+    local launchCmd = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Hile114/File/refs/heads/main/String_fixed_8_2_3%20(2).lua.txt?v=" .. tostring(os.clock())))()'
     local copied = copy_to_clipboard(launchCmd)
     print("[BLOX STRIKE UI] Загружено в " .. tostring(parentName) .. (copied and " | Строка запуска скопирована в буфер" or ""))
 end
