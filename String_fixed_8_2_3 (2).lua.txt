@@ -715,29 +715,112 @@ local function get_character_aim_origin(model, camPos)
     return camPos
 end
 
--- Silent Aim: при выстреле перенаправляем пулю/луч/снаряд к цели в круге FOV
-local function apply_silent_aim_shot()
-    if not EspState.SilentAimEnabled then return end
-    local activeCam = Workspace.CurrentCamera
-    if not activeCam then return end
+-- Silent Aim: перехватываем вызов Raycast / FireServer / снаряды и перенаправляем направление/точку в цель внутри FOV
+local SilentAimLatchedTargetPos = nil
+local SilentAimLastShotClock = 0
+local AimBotLatchedTargetPos = nil
+local AimBotWasShooting = false
 
+local function get_character_aim_origin(model, camPos)
+    if model and model.Parent then
+        local root = model:FindFirstChild("HumanoidRootPart")
+            or model:FindFirstChild("Torso")
+            or model:FindFirstChild("UpperTorso")
+            or model.PrimaryPart
+        if root and root:IsA("BasePart") then
+            return root.Position + Vector3.new(0, 1.35, 0)
+        end
+    end
+    return camPos
+end
+
+local function resolve_silent_target()
+    local activeCam = Workspace.CurrentCamera
+    if not activeCam then return nil, nil end
     local now = os.clock()
-    local freshTarget = find_best_fov_target(activeCam)
-    if freshTarget then
-        SilentAimLatchedTargetPos = freshTarget
+    local fresh = find_best_fov_target(activeCam)
+    if fresh then
+        SilentAimLatchedTargetPos = fresh
         SilentAimLastShotClock = now
-    elseif (now - SilentAimLastShotClock) > 0.30 then
+    elseif (now - SilentAimLastShotClock) > 0.25 then
         SilentAimLatchedTargetPos = nil
     end
+    local targetPos = fresh or SilentAimLatchedTargetPos
+    if not targetPos then return nil, nil end
+    local origin = activeCam.CFrame.Position
+    local delta = targetPos - origin
+    if delta.Magnitude < 1e-4 then return nil, nil end
+    return targetPos, delta.Unit
+end
 
-    local targetPos = freshTarget or SilentAimLatchedTargetPos
-    if not targetPos then return end
+local SilentAimNamecallInstalled = false
+local SilentAimOrigNamecall = nil
 
-    local camPos = activeCam.CFrame.Position
-    local dirToTarget = (targetPos - camPos)
-    if dirToTarget.Magnitude < 1e-4 then return end
-    local unitDir = dirToTarget.Unit
+local function install_silent_aim_namecall()
+    if SilentAimNamecallInstalled then return end
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+        return
+    end
+    local ok, prev = pcall(function()
+        return hookmetamethod(game, "__namecall", function(self, ...)
+            local method = getnamecallmethod()
+            if EspState.SilentAimEnabled and not checkcaller() then
+                if method == "Raycast" and self == Workspace then
+                    local args = { ... }
+                    local origin = args[1]
+                    local direction = args[2]
+                    if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and direction.Magnitude > 0.5 then
+                        local targetPos, unitDir = resolve_silent_target()
+                        if targetPos and unitDir then
+                            local mag = direction.Magnitude
+                            args[2] = unitDir * mag
+                            return prev(self, table.unpack(args))
+                        end
+                    end
+                elseif method == "FireServer" or method == "InvokeServer" then
+                    local targetPos, unitDir = resolve_silent_target()
+                    if targetPos and unitDir then
+                        local args = { ... }
+                        local changed = false
+                        local cam = Workspace.CurrentCamera
+                        local camPos = cam and cam.CFrame.Position or Vector3.zero
+                        for idx, val in ipairs(args) do
+                            if typeof(val) == "Vector3" then
+                                if val.Magnitude <= 1.25 and val.Magnitude > 0.01 then
+                                    args[idx] = unitDir
+                                    changed = true
+                                elseif (val - camPos).Magnitude > 1.5 then
+                                    args[idx] = targetPos
+                                    changed = true
+                                end
+                            elseif typeof(val) == "CFrame" then
+                                args[idx] = CFrame.lookAt(val.Position, targetPos)
+                                changed = true
+                            end
+                        end
+                        if changed then
+                            return prev(self, table.unpack(args))
+                        end
+                    end
+                end
+            end
+            return prev(self, ...)
+        end)
+    end)
+    if ok and type(prev) == "function" then
+        SilentAimOrigNamecall = prev
+        SilentAimNamecallInstalled = true
+    end
+end
 
+local function apply_silent_aim_shot()
+    if not EspState.SilentAimEnabled then return end
+    install_silent_aim_namecall()
+    local targetPos, unitDir = resolve_silent_target()
+    if not targetPos or not unitDir then return end
+
+    local activeCam = Workspace.CurrentCamera
+    local camPos = activeCam and activeCam.CFrame.Position or Vector3.zero
     local myModel = get_character_model(LocalPlayer)
     local shotOrigin = get_character_aim_origin(myModel, camPos)
 
@@ -767,8 +850,8 @@ local function apply_silent_aim_shot()
             if string.find(n, "bullet") or string.find(n, "projectile") or string.find(n, "slug") or string.find(n, "tracer") or string.find(n, "pellet") or string.find(n, "dart") or string.find(n, "bolt") then
                 local distFromCam = (obj.Position - camPos).Magnitude
                 local distFromChar = (obj.Position - shotOrigin).Magnitude
-                if distFromCam < 55 or distFromChar < 55 then
-                    local speed = math.max(obj.AssemblyLinearVelocity.Magnitude, 150)
+                if distFromCam < 60 or distFromChar < 60 then
+                    local speed = math.max(obj.AssemblyLinearVelocity.Magnitude, 160)
                     pcall(function()
                         local aimDir = (targetPos - obj.Position)
                         if aimDir.Magnitude > 1e-4 then
@@ -795,6 +878,7 @@ end
 local SilentAimFireConn = nil
 local function sync_silent_aim_hook()
     if EspState.SilentAimEnabled then
+        install_silent_aim_namecall()
         if not SilentAimFireConn then
             SilentAimFireConn = UserInputService.InputBegan:Connect(function(input, gp)
                 if not EspState.SilentAimEnabled then return end
@@ -848,7 +932,7 @@ local function step_anti_aim(cam)
     end)
 end
 
--- Aim Bot: при выстреле наводим камеру туда, где стреляем (в цель в FOV), удерживая наводку пока зажат огонь
+-- Aim bot: строгая наводка в цель без ухода камеры в сторону/вверх/вниз
 local function step_aimbot(cam, vp)
     if not EspState.AimBotEnabled then
         AimBotLatchedTargetPos = nil
@@ -866,28 +950,39 @@ local function step_aimbot(cam, vp)
     local activeCam = Workspace.CurrentCamera or cam
     if not activeCam then return end
 
-    if not AimBotWasShooting then
-        AimBotLatchedTargetPos = find_best_fov_target(activeCam)
+    local fresh = find_best_fov_target(activeCam)
+    if fresh then
+        AimBotLatchedTargetPos = fresh
         AimBotWasShooting = true
-    else
-        local fresh = find_best_fov_target(activeCam)
-        if fresh then
-            AimBotLatchedTargetPos = fresh
-        end
+    elseif not AimBotWasShooting then
+        AimBotLatchedTargetPos = nil
+        AimBotWasShooting = true
     end
 
     local targetPos = AimBotLatchedTargetPos
-    if not targetPos then return end
+    if not targetPos then
+        return
+    end
 
     local camPos = activeCam.CFrame.Position
-    local desiredLook = targetPos - camPos
-    if desiredLook.Magnitude > 1e-4 then
-        local currentLook = activeCam.CFrame.LookVector
-        local targetLook = desiredLook.Unit
-        local blendedLook = currentLook:Lerp(targetLook, 0.92)
-        if blendedLook.Magnitude > 1e-4 then
-            activeCam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit)
-        end
+    local toTarget = targetPos - camPos
+    if toTarget.Magnitude < 0.05 then return end
+
+    -- Ограничиваем угол доворота, чтобы камера не улетала резко вверх/вниз/вбок
+    local curLook = activeCam.CFrame.LookVector.Unit
+    local goalLook = toTarget.Unit
+    local dot = math.clamp(curLook:Dot(goalLook), -1, 1)
+    local angle = math.acos(dot)
+    if angle < 0.001 then
+        activeCam.CFrame = CFrame.lookAt(camPos, camPos + goalLook)
+        return
+    end
+
+    local maxStepRad = 0.28
+    local t = math.clamp(maxStepRad / angle, 0.15, 1.0)
+    local nextLook = curLook:Lerp(goalLook, t)
+    if nextLook.Magnitude > 1e-4 then
+        activeCam.CFrame = CFrame.lookAt(camPos, camPos + nextLook.Unit)
     end
 end
 
@@ -3329,21 +3424,121 @@ local function build_main_window(rootGui)
             build_headdot_module(page, 6)
             build_offscreen_module(page, 7)
         elseif tabInfo.id == "COMBAT" then
-            build_silent_aim_module(page, 2)
+            local subBar = Instance.new("Frame")
+            subBar.Name = "CombatSubTabs"
+            subBar.LayoutOrder = 2
+            subBar.Size = UDim2.new(1, 0, 0, 34)
+            subBar.BackgroundColor3 = Color3.fromRGB(15, 19, 27)
+            subBar.BorderSizePixel = 0
+            subBar.Parent = page
+            add_corner(subBar, 8)
+            add_stroke(subBar, Theme.Border, 1, 0.35)
+            add_padding(subBar, 4, 4, 4, 4)
+
+            local subLayout = Instance.new("UIListLayout")
+            subLayout.FillDirection = Enum.FillDirection.Horizontal
+            subLayout.Padding = UDim.new(0, 6)
+            subLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+            subLayout.Parent = subBar
+
+            local aimBotPane = Instance.new("Frame")
+            aimBotPane.Name = "Pane_Аимбот"
+            aimBotPane.LayoutOrder = 3
+            aimBotPane.Size = UDim2.new(1, 0, 0, 0)
+            aimBotPane.AutomaticSize = Enum.AutomaticSize.Y
+            aimBotPane.BackgroundTransparency = 1
+            aimBotPane.Visible = true
+            aimBotPane.Parent = page
+            local abLay = Instance.new("UIListLayout")
+            abLay.Padding = UDim.new(0, 8)
+            abLay.SortOrder = Enum.SortOrder.LayoutOrder
+            abLay.Parent = aimBotPane
+
+            local silentPane = Instance.new("Frame")
+            silentPane.Name = "Pane_Сайлент"
+            silentPane.LayoutOrder = 4
+            silentPane.Size = UDim2.new(1, 0, 0, 0)
+            silentPane.AutomaticSize = Enum.AutomaticSize.Y
+            silentPane.BackgroundTransparency = 1
+            silentPane.Visible = false
+            silentPane.Parent = page
+            local slLay = Instance.new("UIListLayout")
+            slLay.Padding = UDim.new(0, 8)
+            slLay.SortOrder = Enum.SortOrder.LayoutOrder
+            slLay.Parent = silentPane
+
+            local antiPane = Instance.new("Frame")
+            antiPane.Name = "Pane_Антиаим"
+            antiPane.LayoutOrder = 5
+            antiPane.Size = UDim2.new(1, 0, 0, 0)
+            antiPane.AutomaticSize = Enum.AutomaticSize.Y
+            antiPane.BackgroundTransparency = 1
+            antiPane.Visible = false
+            antiPane.Parent = page
+            local aaLay = Instance.new("UIListLayout")
+            aaLay.Padding = UDim.new(0, 8)
+            aaLay.SortOrder = Enum.SortOrder.LayoutOrder
+            aaLay.Parent = antiPane
+
+            build_aimbot_module(aimBotPane, 1)
+
+            build_silent_aim_module(silentPane, 1)
+            build_fov_circle_module(silentPane, 3)
+
             create_simple_toggle_card(
-                page,
+                antiPane,
                 "AntiAimCard",
-                4,
-                "Anti aim",
-                "Сдвиг ориентации модели при сохранении нормального обзора камеры",
+                1,
+                "Антиаим",
+                "Сдвиг ориентации модели при сохранении обзора камеры",
                 function() return EspState.AntiAimEnabled end,
                 function(v)
                     EspState.AntiAimEnabled = v
                     sync_esp_loop()
                 end
             )
-            build_aimbot_module(page, 5)
-            build_fov_circle_module(page, 7)
+
+            local subTabsData = {
+                { id = "Аимбот", pane = aimBotPane, w = 96 },
+                { id = "Сайлент", pane = silentPane, w = 96 },
+                { id = "Антиаим", pane = antiPane, w = 96 },
+            }
+            local subBtns = {}
+
+            local function select_combat_sub(subId)
+                for _, item in ipairs(subTabsData) do
+                    local active = (item.id == subId)
+                    item.pane.Visible = active
+                    local bInfo = subBtns[item.id]
+                    if bInfo then
+                        bInfo.btn.BackgroundColor3 = active and Color3.fromRGB(196, 212, 245) or Color3.fromRGB(24, 30, 42)
+                        bInfo.btn.TextColor3 = active and Color3.fromRGB(15, 20, 30) or Theme.TextPrimary
+                        bInfo.stroke.Color = active and Color3.fromRGB(196, 212, 245) or Theme.Border
+                    end
+                end
+            end
+
+            for _, item in ipairs(subTabsData) do
+                local sBtn = Instance.new("TextButton")
+                sBtn.Name = "SubTab_" .. item.id
+                sBtn.Size = UDim2.new(0, item.w, 1, 0)
+                sBtn.BackgroundColor3 = Color3.fromRGB(24, 30, 42)
+                sBtn.Text = item.id
+                sBtn.TextColor3 = Theme.TextPrimary
+                sBtn.Font = Enum.Font.GothamBold
+                sBtn.TextSize = 11
+                sBtn.BorderSizePixel = 0
+                sBtn.AutoButtonColor = false
+                sBtn.Parent = subBar
+                add_corner(sBtn, 6)
+                local st = add_stroke(sBtn, Theme.Border, 1, 0.35)
+                subBtns[item.id] = { btn = sBtn, stroke = st }
+                sBtn.MouseButton1Click:Connect(function()
+                    select_combat_sub(item.id)
+                end)
+            end
+
+            select_combat_sub("Аимбот")
         elseif tabInfo.id == "OTHER" then
             build_other_module(page, 2)
         else
