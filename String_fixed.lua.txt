@@ -360,7 +360,7 @@ local function is_enemy_player(plr)
         return myTeam ~= plTeam
     end
 
-    return false
+    return true
 end
 local function find_model_in_container(container, plr)
     if not container or not plr then return nil end
@@ -591,6 +591,9 @@ local function step_aimbot(cam, vp)
                             bestWorldPos = aimPos
                         end
                     end
+                end
+            end
+        end
     end
 
     if bestWorldPos then
@@ -1007,9 +1010,6 @@ local function step_esp_features()
                         oPack.tri.Visible = false
                         oPack.outline.Visible = false
                     end
-                end
-            end
-        end
                 end
             end
         end
@@ -2669,7 +2669,7 @@ local function mount_blox_strike_menu()
     MenuState.Gui = sg
     build_main_window(sg)
 
-    local launchCmd = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Hile114/File/refs/heads/main/String.lua.txt?v=" .. tostring(os.clock())))()'
+    local launchCmd = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Hile114/File/refs/heads/main/String_fixed.lua.txt?v=" .. tostring(os.clock())))()'
     local copied = copy_to_clipboard(launchCmd)
     print("[BLOX STRIKE UI] Загружено в " .. tostring(parentName) .. (copied and " | Строка запуска скопирована в буфер" or ""))
 end
