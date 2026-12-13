@@ -719,12 +719,17 @@ local function get_character_aim_origin(model, camPos)
     return camPos
 end
 
--- Silent Aim: ультра-лёгкий режим без перехвата всего __namecall и без лучей внутри хуков
+-- Silent Aim: разделение направления камеры и направления выстрела (Raycast / атрибуты) без лагов
 local SilentAimLatchedTargetPos = nil
 local SilentAimLastShotClock = 0
 local AimBotLatchedTargetPos = nil
 local AimBotWasShooting = false
 local LastUserCamInputClock = 0
+
+local ActiveSilentTargetPos = nil
+local ActiveSilentTargetClock = 0
+local SilentHookInstalled = false
+local SilentOrigNamecall = nil
 
 UserInputService.InputChanged:Connect(function(input, gp)
     if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
@@ -732,22 +737,64 @@ UserInputService.InputChanged:Connect(function(input, gp)
     end
 end)
 
-local function get_cached_silent_target()
-    local activeCam = Workspace.CurrentCamera
-    if not activeCam then return nil, nil end
+local function refresh_silent_target(activeCam)
+    if not activeCam then return nil end
     local now = os.clock()
-    local targetPos = CachedFovTarget
+    local targetPos = find_best_fov_target(activeCam)
     if targetPos then
         SilentAimLatchedTargetPos = targetPos
         SilentAimLastShotClock = now
-    elseif (now - SilentAimLastShotClock) > 0.25 then
-        SilentAimLatchedTargetPos = nil
+        ActiveSilentTargetPos = targetPos
+        ActiveSilentTargetClock = now
+        return targetPos
     end
-    local chosen = targetPos or SilentAimLatchedTargetPos
-    if not chosen then return nil, nil end
-    local delta = chosen - activeCam.CFrame.Position
-    if delta.Magnitude < 1e-4 then return nil, nil end
-    return chosen, delta.Unit
+    if (now - SilentAimLastShotClock) <= 0.25 and SilentAimLatchedTargetPos then
+        ActiveSilentTargetPos = SilentAimLatchedTargetPos
+        ActiveSilentTargetClock = now
+        return SilentAimLatchedTargetPos
+    end
+    SilentAimLatchedTargetPos = nil
+    if (now - ActiveSilentTargetClock) > 0.25 then
+        ActiveSilentTargetPos = nil
+    end
+    return nil
+end
+
+local function install_light_raycast_hook()
+    if SilentHookInstalled then return end
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+        return
+    end
+    SilentHookInstalled = true
+    local ok, prev = pcall(function()
+        return hookmetamethod(game, "__namecall", function(self, ...)
+            if EspState.SilentAimEnabled and self == Workspace then
+                local isGameCaller = false
+                if type(checkcaller) == "function" then
+                    local cOk, res = pcall(checkcaller)
+                    if cOk then isGameCaller = res end
+                end
+                if not isGameCaller and getnamecallmethod() == "Raycast" then
+                    local tPos = ActiveSilentTargetPos
+                    if tPos and (os.clock() - ActiveSilentTargetClock) <= 0.35 then
+                        local origin, direction, params = ...
+                        if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and direction.Magnitude > 0.5 then
+                            local delta = tPos - origin
+                            if delta.Magnitude > 1e-3 then
+                                return SilentOrigNamecall(self, origin, delta.Unit * direction.Magnitude, params)
+                            end
+                        end
+                    end
+                end
+            end
+            return SilentOrigNamecall(self, ...)
+        end)
+    end)
+    if ok and type(prev) == "function" then
+        SilentOrigNamecall = prev
+    else
+        SilentHookInstalled = false
+    end
 end
 
 local function apply_silent_aim_shot()
@@ -755,18 +802,11 @@ local function apply_silent_aim_shot()
     local activeCam = Workspace.CurrentCamera
     if not activeCam then return end
 
-    -- Обновляем цель только при выстреле (с кэшем из find_best_fov_target)
-    local targetPos = find_best_fov_target(activeCam)
-    if targetPos then
-        SilentAimLatchedTargetPos = targetPos
-        SilentAimLastShotClock = os.clock()
-    elseif (os.clock() - SilentAimLastShotClock) > 0.25 then
-        SilentAimLatchedTargetPos = nil
-    end
-
-    local chosen = targetPos or SilentAimLatchedTargetPos
+    local chosen = refresh_silent_target(activeCam)
     if not chosen then return end
-    local delta = chosen - activeCam.CFrame.Position
+
+    local origin = activeCam.CFrame.Position
+    local delta = chosen - origin
     if delta.Magnitude < 1e-4 then return end
     local unitDir = delta.Unit
 
@@ -785,10 +825,15 @@ end
 local SilentAimFireConn = nil
 local function sync_silent_aim_hook()
     if EspState.SilentAimEnabled then
+        install_light_raycast_hook()
         if not SilentAimFireConn then
             SilentAimFireConn = UserInputService.InputBegan:Connect(function(input, gp)
                 if not EspState.SilentAimEnabled then return end
                 if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                    local activeCam = Workspace.CurrentCamera
+                    if activeCam then
+                        refresh_silent_target(activeCam)
+                    end
                     apply_silent_aim_shot()
                 end
             end)
@@ -799,6 +844,7 @@ local function sync_silent_aim_hook()
             SilentAimFireConn = nil
         end
         SilentAimLatchedTargetPos = nil
+        ActiveSilentTargetPos = nil
     end
 end
 
@@ -1114,6 +1160,15 @@ local function step_esp_features()
     local tracerStart = Vector2.new(vp.X * 0.5, vp.Y)
 
     step_fov_circle(cam, vp)
+    if EspState.SilentAimEnabled then
+        local tPos = find_best_fov_target(cam)
+        if tPos then
+            ActiveSilentTargetPos = tPos
+            ActiveSilentTargetClock = os.clock()
+        elseif (os.clock() - ActiveSilentTargetClock) > 0.25 then
+            ActiveSilentTargetPos = nil
+        end
+    end
     step_aimbot(cam, vp)
     
     step_anti_aim(cam)
