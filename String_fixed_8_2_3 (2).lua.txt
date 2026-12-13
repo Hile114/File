@@ -719,151 +719,77 @@ local function get_character_aim_origin(model, camPos)
     return camPos
 end
 
--- Silent Aim: лёгкий перехват без сканирования всего Workspace
+-- Silent Aim: ультра-лёгкий режим без перехвата всего __namecall и без лучей внутри хуков
 local SilentAimLatchedTargetPos = nil
 local SilentAimLastShotClock = 0
 local AimBotLatchedTargetPos = nil
 local AimBotWasShooting = false
+local LastUserCamInputClock = 0
 
-local function resolve_silent_target()
+UserInputService.InputChanged:Connect(function(input, gp)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        LastUserCamInputClock = os.clock()
+    end
+end)
+
+local function get_cached_silent_target()
     local activeCam = Workspace.CurrentCamera
     if not activeCam then return nil, nil end
     local now = os.clock()
-    local fresh = find_best_fov_target(activeCam)
-    if fresh then
-        SilentAimLatchedTargetPos = fresh
+    local targetPos = CachedFovTarget
+    if targetPos then
+        SilentAimLatchedTargetPos = targetPos
         SilentAimLastShotClock = now
     elseif (now - SilentAimLastShotClock) > 0.25 then
         SilentAimLatchedTargetPos = nil
     end
-    local targetPos = fresh or SilentAimLatchedTargetPos
-    if not targetPos then return nil, nil end
-    local origin = activeCam.CFrame.Position
-    local delta = targetPos - origin
+    local chosen = targetPos or SilentAimLatchedTargetPos
+    if not chosen then return nil, nil end
+    local delta = chosen - activeCam.CFrame.Position
     if delta.Magnitude < 1e-4 then return nil, nil end
-    return targetPos, delta.Unit
-end
-
-local SilentAimNamecallInstalled = false
-local SilentAimOrigNamecall = nil
-
-local function install_silent_aim_namecall()
-    if SilentAimNamecallInstalled then return end
-    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
-        return
-    end
-    SilentAimNamecallInstalled = true
-    local ok, prev = pcall(function()
-        return hookmetamethod(game, "__namecall", function(self, ...)
-            if not EspState.SilentAimEnabled then
-                return SilentAimOrigNamecall and SilentAimOrigNamecall(self, ...) or nil
-            end
-            local callerOk = true
-            if type(checkcaller) == "function" then
-                local cOk, isGameCaller = pcall(checkcaller)
-                if cOk and isGameCaller then
-                    callerOk = false
-                end
-            end
-            if callerOk then
-                local method = getnamecallmethod()
-                if method == "Raycast" and self == Workspace then
-                    local origin, direction, params = ...
-                    if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and direction.Magnitude > 0.5 then
-                        local targetPos, unitDir = resolve_silent_target()
-                        if targetPos and unitDir then
-                            return SilentAimOrigNamecall(self, origin, unitDir * direction.Magnitude, params)
-                        end
-                    end
-                elseif method == "FireServer" or method == "InvokeServer" then
-                    local targetPos, unitDir = resolve_silent_target()
-                    if targetPos and unitDir then
-                        local argc = select("#", ...)
-                        if argc > 0 and argc <= 8 then
-                            local args = { ... }
-                            local changed = false
-                            local cam = Workspace.CurrentCamera
-                            local camPos = cam and cam.CFrame.Position or Vector3.zero
-                            for idx = 1, argc do
-                                local val = args[idx]
-                                if typeof(val) == "Vector3" then
-                                    if val.Magnitude <= 1.25 and val.Magnitude > 0.01 then
-                                        args[idx] = unitDir
-                                        changed = true
-                                    elseif (val - camPos).Magnitude > 1.5 then
-                                        args[idx] = targetPos
-                                        changed = true
-                                    end
-                                elseif typeof(val) == "CFrame" then
-                                    args[idx] = CFrame.lookAt(val.Position, targetPos)
-                                    changed = true
-                                end
-                            end
-                            if changed then
-                                return SilentAimOrigNamecall(self, table.unpack(args, 1, argc))
-                            end
-                        end
-                    end
-                end
-            end
-            return SilentAimOrigNamecall(self, ...)
-        end)
-    end)
-    if ok and type(prev) == "function" then
-        SilentAimOrigNamecall = prev
-    else
-        SilentAimNamecallInstalled = false
-    end
+    return chosen, delta.Unit
 end
 
 local function apply_silent_aim_shot()
     if not EspState.SilentAimEnabled then return end
-    if not SilentAimNamecallInstalled then
-        install_silent_aim_namecall()
+    local activeCam = Workspace.CurrentCamera
+    if not activeCam then return end
+
+    -- Обновляем цель только при выстреле (с кэшем из find_best_fov_target)
+    local targetPos = find_best_fov_target(activeCam)
+    if targetPos then
+        SilentAimLatchedTargetPos = targetPos
+        SilentAimLastShotClock = os.clock()
+    elseif (os.clock() - SilentAimLastShotClock) > 0.25 then
+        SilentAimLatchedTargetPos = nil
     end
-    local targetPos, unitDir = resolve_silent_target()
-    if not targetPos or not unitDir then return end
+
+    local chosen = targetPos or SilentAimLatchedTargetPos
+    if not chosen then return end
+    local delta = chosen - activeCam.CFrame.Position
+    if delta.Magnitude < 1e-4 then return end
+    local unitDir = delta.Unit
 
     local myModel = get_character_model(LocalPlayer)
     local tool = myModel and myModel:FindFirstChildOfClass("Tool")
     if tool then
         pcall(function()
-            if tool:GetAttribute("AimPos") ~= nil then tool:SetAttribute("AimPos", targetPos) end
-            if tool:GetAttribute("TargetPos") ~= nil then tool:SetAttribute("TargetPos", targetPos) end
-            if tool:GetAttribute("HitPos") ~= nil then tool:SetAttribute("HitPos", targetPos) end
+            if tool:GetAttribute("AimPos") ~= nil then tool:SetAttribute("AimPos", chosen) end
+            if tool:GetAttribute("TargetPos") ~= nil then tool:SetAttribute("TargetPos", chosen) end
+            if tool:GetAttribute("HitPos") ~= nil then tool:SetAttribute("HitPos", chosen) end
             if tool:GetAttribute("AimDir") ~= nil then tool:SetAttribute("AimDir", unitDir) end
         end)
     end
 end
 
 local SilentAimFireConn = nil
-local SilentAimBurstActive = false
 local function sync_silent_aim_hook()
     if EspState.SilentAimEnabled then
-        if not SilentAimNamecallInstalled then
-            install_silent_aim_namecall()
-        end
         if not SilentAimFireConn then
             SilentAimFireConn = UserInputService.InputBegan:Connect(function(input, gp)
-                if not EspState.SilentAimEnabled or SilentAimBurstActive then return end
+                if not EspState.SilentAimEnabled then return end
                 if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                    local activeCam = Workspace.CurrentCamera
-                    if activeCam then
-                        local tPos = find_best_fov_target(activeCam)
-                        if tPos then
-                            SilentAimLatchedTargetPos = tPos
-                            SilentAimLastShotClock = os.clock()
-                        end
-                    end
-                    SilentAimBurstActive = true
-                    task.defer(function()
-                        for _ = 1, 2 do
-                            if not EspState.SilentAimEnabled then break end
-                            apply_silent_aim_shot()
-                            task.wait(0.03)
-                        end
-                        SilentAimBurstActive = false
-                    end)
+                    apply_silent_aim_shot()
                 end
             end)
         end
@@ -872,7 +798,6 @@ local function sync_silent_aim_hook()
             SilentAimFireConn:Disconnect()
             SilentAimFireConn = nil
         end
-        SilentAimBurstActive = false
         SilentAimLatchedTargetPos = nil
     end
 end
@@ -882,7 +807,7 @@ local LastAntiAimClock = 0
 local function step_anti_aim(cam)
     if not EspState.AntiAimEnabled then return end
     local now = os.clock()
-    if (now - LastAntiAimClock) < 0.04 then return end
+    if (now - LastAntiAimClock) < 0.05 then return end
     LastAntiAimClock = now
 
     local model = get_character_model(LocalPlayer)
@@ -904,7 +829,7 @@ local function step_anti_aim(cam)
     end)
 end
 
--- Aim bot: строгая наводка в цель без ухода камеры в сторону/вверх/вниз
+-- Aim bot: мягкий доворот к видимой цели в FOV без блокировки поворота камеры игроком
 local function step_aimbot(cam, vp)
     if not EspState.AimBotEnabled then
         AimBotLatchedTargetPos = nil
@@ -916,6 +841,11 @@ local function step_aimbot(cam, vp)
     if not shooting then
         AimBotLatchedTargetPos = nil
         AimBotWasShooting = false
+        return
+    end
+
+    -- Если игрок активно крутит камеру пальцем/мышью, не тянем камеру обратно
+    if (os.clock() - LastUserCamInputClock) < 0.08 then
         return
     end
 
@@ -944,13 +874,11 @@ local function step_aimbot(cam, vp)
     local goalLook = toTarget.Unit
     local dot = math.clamp(curLook:Dot(goalLook), -1, 1)
     local angle = math.acos(dot)
-    if angle < 0.001 then
-        activeCam.CFrame = CFrame.lookAt(camPos, camPos + goalLook)
-        return
-    end
+    if angle < 0.002 then return end
 
-    local maxStepRad = 0.28
-    local t = math.clamp(maxStepRad / angle, 0.15, 1.0)
+    -- Ограниченный плавный шаг, чтобы камера не залипала и не возвращалась в старую точку
+    local maxStepRad = 0.09
+    local t = math.clamp(maxStepRad / angle, 0.05, 0.45)
     local nextLook = curLook:Lerp(goalLook, t)
     if nextLook.Magnitude > 1e-4 then
         activeCam.CFrame = CFrame.lookAt(camPos, camPos + nextLook.Unit)
@@ -1187,9 +1115,7 @@ local function step_esp_features()
 
     step_fov_circle(cam, vp)
     step_aimbot(cam, vp)
-    if EspState.SilentAimEnabled and not SilentAimNamecallInstalled then
-        install_silent_aim_namecall()
-    end
+    
     step_anti_aim(cam)
 
     for _, plr in ipairs(Players:GetPlayers()) do
