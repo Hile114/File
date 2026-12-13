@@ -570,14 +570,103 @@ local function step_fov_circle(cam, vp)
     inC.Visible = true
 end
 
+local AimFiringHeld = false
+
+local function bind_aim_fire_tracking()
+    if EspState._FireInputConn1 or EspState._FireInputConn2 then return end
+    EspState._FireInputConn1 = UserInputService.InputBegan:Connect(function(input, gp)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            AimFiringHeld = true
+        end
+    end)
+    EspState._FireInputConn2 = UserInputService.InputEnded:Connect(function(input, gp)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            AimFiringHeld = false
+        end
+    end)
+end
+
+local function is_player_shooting()
+    bind_aim_fire_tracking()
+    if AimFiringHeld then
+        return true
+    end
+    local okMouse, mouseDown = pcall(function()
+        return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+    end)
+    if okMouse and mouseDown then
+        return true
+    end
+    local myModel = get_character_model(LocalPlayer)
+    if myModel and myModel.Parent then
+        local tool = myModel:FindFirstChildOfClass("Tool")
+        if tool and (tool:GetAttribute("Firing") == true or tool:GetAttribute("Shooting") == true or tool:GetAttribute("IsFiring") == true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function is_target_visible(camPos, aimPos, targetModel)
+    if not camPos or not aimPos then return false end
+    local dir = aimPos - camPos
+    local dist = dir.Magnitude
+    if dist <= 0.1 then return true end
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    local excludeList = {}
+    local myModel = get_character_model(LocalPlayer)
+    if myModel then table.insert(excludeList, myModel) end
+    if targetModel then table.insert(excludeList, targetModel) end
+    rayParams.FilterDescendantsInstances = excludeList
+    rayParams.IgnoreWater = true
+
+    local currentOrigin = camPos
+    local remaining = dist
+    local stepDir = dir.Unit
+
+    for _ = 1, 6 do
+        local hit = Workspace:Raycast(currentOrigin, stepDir * remaining, rayParams)
+        if not hit then
+            return true
+        end
+        local inst = hit.Instance
+        if not inst or not inst:IsA("BasePart") then
+            return false
+        end
+        if targetModel and inst:IsDescendantOf(targetModel) then
+            return true
+        end
+        -- Игнорируем полностью невидимые/неколлизионные декоративные части вроде барьеров без коллизии
+        if inst.CanCollide == false or inst.LocalTransparencyModifier >= 0.95 or inst.Transparency >= 0.95 then
+            table.insert(excludeList, inst)
+            rayParams.FilterDescendantsInstances = excludeList
+            local advance = (hit.Position - currentOrigin).Magnitude + 0.05
+            remaining = math.max(0, dist - advance)
+            currentOrigin = hit.Position + stepDir * 0.05
+            if remaining <= 0.05 then
+                return true
+            end
+        else
+            -- Попали в стену или твёрдое укрытие до цели
+            return false
+        end
+    end
+
+    return false
+end
+
 local function step_aimbot(cam, vp)
     if not EspState.AimBotEnabled then return end
+    if not is_player_shooting() then return end
     local activeCam = Workspace.CurrentCamera or cam
     if not activeCam then return end
 
     local activeVp = activeCam.ViewportSize
     local screenCenter = Vector2.new(activeVp.X * 0.5, activeVp.Y * 0.5)
     local maxRadius = math.clamp(EspState.FovRadius or 110, 24, 340)
+    local camPos = activeCam.CFrame.Position
     local bestWorldPos = nil
     local bestDist2D = maxRadius
 
@@ -588,7 +677,7 @@ local function step_aimbot(cam, vp)
             local centerWorld = root and root.Position or fallbackPos
             if alive and centerWorld then
                 local aimPos = get_aim_target_position(model, centerWorld, head)
-                if aimPos then
+                if aimPos and is_target_visible(camPos, aimPos, model) then
                     local sp = activeCam:WorldToViewportPoint(aimPos)
                     if sp.Z > 0.05 then
                         local pt2D = Vector2.new(sp.X, sp.Y)
@@ -604,7 +693,6 @@ local function step_aimbot(cam, vp)
     end
 
     if bestWorldPos then
-        local camPos = activeCam.CFrame.Position
         local desiredLook = (bestWorldPos - camPos)
         if desiredLook.Magnitude > 1e-4 then
             local currentLook = activeCam.CFrame.LookVector
@@ -629,6 +717,15 @@ local function cleanup_esp_storage()
     pcall(function()
         RunService:UnbindFromRenderStep("BloxStrike_AimBotBind")
     end)
+    if EspState._FireInputConn1 then
+        EspState._FireInputConn1:Disconnect()
+        EspState._FireInputConn1 = nil
+    end
+    if EspState._FireInputConn2 then
+        EspState._FireInputConn2:Disconnect()
+        EspState._FireInputConn2 = nil
+    end
+    AimFiringHeld = false
     clear_box_visuals()
     clear_tracer_visuals()
     clear_skeleton_visuals()
@@ -1561,7 +1658,7 @@ local function build_aimbot_module(parentPage, orderIndex)
     desc.Size = UDim2.new(1, -165, 0, 16)
     desc.Position = UDim2.new(0, 12, 0, 33)
     desc.BackgroundTransparency = 1
-    desc.Text = "Автонаводка на цель в радиусе FOV"
+    desc.Text = "Наводка при стрельбе только по видимым целям в FOV"
     desc.TextColor3 = Theme.TextMuted
     desc.Font = Enum.Font.Gotham
     desc.TextSize = 10
