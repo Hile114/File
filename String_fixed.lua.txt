@@ -575,7 +575,8 @@ local function step_aimbot(cam, vp)
     local activeCam = Workspace.CurrentCamera or cam
     if not activeCam then return end
 
-    local screenCenter = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    local activeVp = activeCam.ViewportSize
+    local screenCenter = Vector2.new(activeVp.X * 0.5, activeVp.Y * 0.5)
     local maxRadius = math.clamp(EspState.FovRadius or 110, 24, 340)
     local bestWorldPos = nil
     local bestDist2D = maxRadius
@@ -589,8 +590,7 @@ local function step_aimbot(cam, vp)
                 local aimPos = get_aim_target_position(model, centerWorld, head)
                 if aimPos then
                     local sp = activeCam:WorldToViewportPoint(aimPos)
-                    local inBounds = sp.Z > 0.1 and sp.X >= -20 and sp.X <= vp.X + 20 and sp.Y >= -20 and sp.Y <= vp.Y + 20
-                    if inBounds then
+                    if sp.Z > 0.05 then
                         local pt2D = Vector2.new(sp.X, sp.Y)
                         local d2D = (pt2D - screenCenter).Magnitude
                         if d2D <= bestDist2D then
@@ -607,16 +607,11 @@ local function step_aimbot(cam, vp)
         local camPos = activeCam.CFrame.Position
         local desiredLook = (bestWorldPos - camPos)
         if desiredLook.Magnitude > 1e-4 then
-            if activeCam.CameraType == Enum.CameraType.Fixed or activeCam.CameraType == Enum.CameraType.Scriptable then
-                local targetCf = CFrame.lookAt(camPos, bestWorldPos)
-                activeCam.CFrame = activeCam.CFrame:Lerp(targetCf, 0.45)
-            else
-                local currentLook = activeCam.CFrame.LookVector
-                local targetLook = desiredLook.Unit
-                local blendedLook = currentLook:Lerp(targetLook, 0.45)
-                if blendedLook.Magnitude > 1e-4 then
-                    activeCam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit)
-                end
+            local currentLook = activeCam.CFrame.LookVector
+            local targetLook = desiredLook.Unit
+            local blendedLook = currentLook:Lerp(targetLook, 0.65)
+            if blendedLook.Magnitude > 1e-4 then
+                activeCam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit)
             end
         end
     end
@@ -631,6 +626,9 @@ local function cleanup_esp_storage()
         EspState.MovementConn:Disconnect()
         EspState.MovementConn = nil
     end
+    pcall(function()
+        RunService:UnbindFromRenderStep("BloxStrike_AimBotBind")
+    end)
     clear_box_visuals()
     clear_tracer_visuals()
     clear_skeleton_visuals()
@@ -1128,19 +1126,35 @@ local function step_movement_features(dt)
 
     -- 2. Bunny Hop (распрыжка)
     if EspState.BunnyHopEnabled then
-        local jumpHeld = UserInputService:IsKeyDown(Enum.KeyCode.Space) or hum.Jump
-        if grounded and (moveDir.Magnitude > 0.05 or jumpHeld) and (now - EspState.BhopLastJump) >= 0.14 then
+        local floorRay = Workspace:Raycast(root.Position, Vector3.new(0, -4.6, 0), rayParams)
+        local onGroundBhop = grounded or (floorRay ~= nil)
+        local movingOrJumping = moveDir.Magnitude > 0.05 or UserInputService:IsKeyDown(Enum.KeyCode.Space) or hum.Jump
+        if onGroundBhop and movingOrJumping and (now - EspState.BhopLastJump) >= 0.11 then
             EspState.BhopLastJump = now
             hum:ChangeState(Enum.HumanoidStateType.Jumping)
             hum.Jump = true
-            local boostDir = moveDir.Magnitude > 0.05 and moveDir.Unit or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z).Unit
+            local boostDir = moveDir.Magnitude > 0.05
+                and Vector3.new(moveDir.X, 0, moveDir.Z).Unit
+                or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z).Unit
             if boostDir.Magnitude > 0.05 then
-                local newSpeed = math.clamp(math.max(horizSpeed * 1.12, hum.WalkSpeed * 1.25), hum.WalkSpeed, 42)
+                local jumpVelY = hum.UseJumpPower and (hum.JumpPower > 0 and hum.JumpPower or 50) or (hum.JumpHeight > 0 and math.sqrt(2 * Workspace.Gravity * hum.JumpHeight) or 50)
+                local targetSpeed = math.clamp(math.max(horizSpeed * 1.14, hum.WalkSpeed * 1.3), hum.WalkSpeed, 48)
                 root.AssemblyLinearVelocity = Vector3.new(
-                    boostDir.X * newSpeed,
-                    math.max(root.AssemblyLinearVelocity.Y, hum.JumpPower > 0 and hum.JumpPower or 50),
-                    boostDir.Z * newSpeed
+                    boostDir.X * targetSpeed,
+                    math.max(root.AssemblyLinearVelocity.Y, jumpVelY),
+                    boostDir.Z * targetSpeed
                 )
+            end
+        elseif not onGroundBhop and moveDir.Magnitude > 0.05 then
+            local airDir = Vector3.new(moveDir.X, 0, moveDir.Z).Unit
+            local curHoriz = Vector3.new(root.AssemblyLinearVelocity.X, 0, root.AssemblyLinearVelocity.Z)
+            if curHoriz.Magnitude > 1 then
+                local blended = curHoriz.Unit:Lerp(airDir, 0.08)
+                if blended.Magnitude > 0.05 then
+                    blended = blended.Unit
+                    local spd = math.clamp(curHoriz.Magnitude, hum.WalkSpeed, 48)
+                    root.AssemblyLinearVelocity = Vector3.new(blended.X * spd, root.AssemblyLinearVelocity.Y, blended.Z * spd)
+                end
             end
         end
     end
@@ -1172,7 +1186,31 @@ local function sync_movement_loop()
     end
 end
 
+local AIM_BIND_NAME = "BloxStrike_AimBotBind"
+
+local function run_aimbot_post_camera()
+    if not EspState.AimBotEnabled then return end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    step_aimbot(cam, cam.ViewportSize)
+end
+
+local function sync_aimbot_bind()
+    if EspState.AimBotEnabled then
+        pcall(function()
+            RunService:UnbindFromRenderStep(AIM_BIND_NAME)
+        end)
+        local prio = Enum.RenderPriority.Camera.Value + 1
+        RunService:BindToRenderStep(AIM_BIND_NAME, prio, run_aimbot_post_camera)
+    else
+        pcall(function()
+            RunService:UnbindFromRenderStep(AIM_BIND_NAME)
+        end)
+    end
+end
+
 local function sync_esp_loop()
+    sync_aimbot_bind()
     if EspState.BoxEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled or EspState.AimBotEnabled or EspState.FovCircleEnabled then
         if not EspState.RenderConn then
             EspState.RenderConn = RunService.RenderStepped:Connect(step_esp_features)
