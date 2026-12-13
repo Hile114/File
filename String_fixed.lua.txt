@@ -38,6 +38,8 @@ local EspState = {
     HeadDotEnabled = false,
     OffscreenEnabled = false,
     AimBotEnabled = false,
+    AntiRecoilEnabled = false,
+    NoSpreadEnabled = false,
     FovCircleEnabled = false,
     FovRadius = 110,
     AimColor = Color3.fromRGB(245, 158, 11),
@@ -582,6 +584,8 @@ local function bind_aim_fire_tracking()
     EspState._FireInputConn2 = UserInputService.InputEnded:Connect(function(input, gp)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             AimFiringHeld = false
+    RecoilLastLook = nil
+    SpreadStableLook = nil
         end
     end)
 end
@@ -655,6 +659,79 @@ local function is_target_visible(camPos, aimPos, targetModel)
     end
 
     return false
+end
+
+
+local RecoilLastLook = nil
+local RecoilAccumulatedOffset = Vector3.zero
+local SpreadStableLook = nil
+
+local function step_anti_recoil(cam)
+    if not EspState.AntiRecoilEnabled then
+        RecoilLastLook = nil
+        RecoilAccumulatedOffset = Vector3.zero
+        return
+    end
+    local activeCam = Workspace.CurrentCamera or cam
+    if not activeCam then return end
+
+    local shooting = is_player_shooting()
+    local curLook = activeCam.CFrame.LookVector
+    local camPos = activeCam.CFrame.Position
+
+    if shooting and RecoilLastLook then
+        -- Компенсируем резкий подъём камеры вверх (ось Y) и боковой дёрг при отдаче
+        local deltaPitch = curLook.Y - RecoilLastLook.Y
+        local deltaYawX = curLook.X - RecoilLastLook.X
+        local deltaYawZ = curLook.Z - RecoilLastLook.Z
+
+        if deltaPitch > 0.0005 or math.abs(deltaYawX) > 0.0015 or math.abs(deltaYawZ) > 0.0015 then
+            local compLook = Vector3.new(
+                curLook.X - deltaYawX * 0.72,
+                curLook.Y - math.max(0, deltaPitch) * 0.85,
+                curLook.Z - deltaYawZ * 0.72
+            )
+            if compLook.Magnitude > 1e-4 then
+                local fixedLook = compLook.Unit
+                activeCam.CFrame = CFrame.lookAt(camPos, camPos + fixedLook)
+                curLook = fixedLook
+            end
+        end
+    end
+
+    RecoilLastLook = curLook
+end
+
+local function step_no_spread(cam)
+    if not EspState.NoSpreadEnabled then
+        SpreadStableLook = nil
+        return
+    end
+    local activeCam = Workspace.CurrentCamera or cam
+    if not activeCam then return end
+
+    local shooting = is_player_shooting()
+    local curLook = activeCam.CFrame.LookVector
+    local camPos = activeCam.CFrame.Position
+
+    if shooting then
+        if not SpreadStableLook then
+            SpreadStableLook = curLook
+        else
+            -- Если камера слегка дрожит/разбрасывается при выстреле, плавно возвращаем к опорному вектору
+            local diff = (curLook - SpreadStableLook).Magnitude
+            if diff > 0.0004 and diff < 0.14 then
+                local stabilized = curLook:Lerp(SpreadStableLook, 0.75)
+                if stabilized.Magnitude > 1e-4 then
+                    activeCam.CFrame = CFrame.lookAt(camPos, camPos + stabilized.Unit)
+                end
+            else
+                SpreadStableLook = curLook
+            end
+        end
+    else
+        SpreadStableLook = curLook
+    end
 end
 
 local function step_aimbot(cam, vp)
@@ -919,7 +996,7 @@ local function step_esp_features()
     if not EspState.FovCircleEnabled then
         hide_fov_visuals()
     end
-    local anyActive = EspState.BoxEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled or EspState.AimBotEnabled or EspState.FovCircleEnabled
+    local anyActive = EspState.BoxEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled or EspState.AimBotEnabled or EspState.AntiRecoilEnabled or EspState.NoSpreadEnabled or EspState.FovCircleEnabled
     if not anyActive then
         return
     end
@@ -931,6 +1008,8 @@ local function step_esp_features()
 
     step_fov_circle(cam, vp)
     step_aimbot(cam, vp)
+    step_anti_recoil(cam)
+    step_no_spread(cam)
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
@@ -1286,14 +1365,17 @@ end
 local AIM_BIND_NAME = "BloxStrike_AimBotBind"
 
 local function run_aimbot_post_camera()
-    if not EspState.AimBotEnabled then return end
     local cam = Workspace.CurrentCamera
     if not cam then return end
-    step_aimbot(cam, cam.ViewportSize)
+    if EspState.AimBotEnabled then
+        step_aimbot(cam, cam.ViewportSize)
+    end
+    step_anti_recoil(cam)
+    step_no_spread(cam)
 end
 
 local function sync_aimbot_bind()
-    if EspState.AimBotEnabled then
+    if EspState.AimBotEnabled or EspState.AntiRecoilEnabled or EspState.NoSpreadEnabled then
         pcall(function()
             RunService:UnbindFromRenderStep(AIM_BIND_NAME)
         end)
@@ -1308,7 +1390,7 @@ end
 
 local function sync_esp_loop()
     sync_aimbot_bind()
-    if EspState.BoxEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled or EspState.AimBotEnabled or EspState.FovCircleEnabled then
+    if EspState.BoxEnabled or EspState.TracersEnabled or EspState.SkeletonEnabled or EspState.HeadDotEnabled or EspState.OffscreenEnabled or EspState.AimBotEnabled or EspState.AntiRecoilEnabled or EspState.NoSpreadEnabled or EspState.FovCircleEnabled then
         if not EspState.RenderConn then
             EspState.RenderConn = RunService.RenderStepped:Connect(step_esp_features)
         end
@@ -2821,7 +2903,7 @@ local function build_main_window(rootGui)
 
     local tabs = {
         { id = "ESP", label = "Esp", future = false, sub = "Box ESP, Tracers, Skeleton, HeadDot и Offscreen" },
-        { id = "COMBAT", label = "Combat", future = false, sub = "AimBot и FOV Circle — две отдельные функции" },
+        { id = "COMBAT", label = "Combat", future = false, sub = "AimBot, Анти отдача, Стрельба без разброса и FOV Circle" },
         { id = "OTHER", label = "Other", future = false, sub = "Edge Jump, Bunny Hop и Auto Jump" },
         { id = "MOVEMENT", label = "Movement", future = true, sub = "Раздел в разработке" },
         { id = "WEAPON", label = "Weapon", future = true, sub = "Раздел в разработке" },
@@ -2941,7 +3023,33 @@ local function build_main_window(rootGui)
             build_offscreen_module(page, 7)
         elseif tabInfo.id == "COMBAT" then
             build_aimbot_module(page, 2)
-            build_fov_circle_module(page, 4)
+            create_simple_toggle_card(
+                page,
+                "AntiRecoilCard",
+                4,
+                "Анти отдача",
+                "Компенсирует резкий подброс и увод камеры при стрельбе",
+                function() return EspState.AntiRecoilEnabled end,
+                function(v)
+                    EspState.AntiRecoilEnabled = v
+                    RecoilLastLook = nil
+                    sync_esp_loop()
+                end
+            )
+            create_simple_toggle_card(
+                page,
+                "NoSpreadCard",
+                5,
+                "Стрельба без разброса",
+                "Стабилизирует направление прицела во время огня",
+                function() return EspState.NoSpreadEnabled end,
+                function(v)
+                    EspState.NoSpreadEnabled = v
+                    SpreadStableLook = nil
+                    sync_esp_loop()
+                end
+            )
+            build_fov_circle_module(page, 6)
         elseif tabInfo.id == "OTHER" then
             build_other_module(page, 2)
         else
