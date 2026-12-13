@@ -609,7 +609,7 @@ local function step_aimbot(cam, vp)
         if desiredLook.Magnitude > 1e-4 then
             local currentLook = activeCam.CFrame.LookVector
             local targetLook = desiredLook.Unit
-            local blendedLook = currentLook:Lerp(targetLook, 0.65)
+            local blendedLook = currentLook:Lerp(targetLook, 0.78)
             if blendedLook.Magnitude > 1e-4 then
                 activeCam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit)
             end
