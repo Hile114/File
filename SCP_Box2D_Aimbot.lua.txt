@@ -1,0 +1,681 @@
+-- SCP MOD MENU + AIMBOT (Roblox Luau)
+-- Дизайнерское мод-меню с открытием/закрытием, разделами, Box 2D и Аимботом (круг FOV, ползунок, Голова/Тело, анти-отдача/разброс)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local LocalPlayer = Players.LocalPlayer
+
+local CFG = {
+    MenuOpen = true,
+    ActiveTab = "AIM", -- "AIM" | "SCP" | "VISUAL" | "INFO"
+    -- Box 2D
+    Box2D = true,
+    BoxOutline = true,
+    ShowTeam = false,
+    BoxThickness = 2,
+    MaxDist = math.huge,
+    EnemyColor = Color3.fromRGB(255, 68, 88),
+    TeamColor = Color3.fromRGB(64, 224, 152),
+    -- Aimbot
+    AimEnabled = false,
+    AimHitbox = "Head", -- "Head" | "Body"
+    AimFOV = 140,
+    AimSmooth = 1, -- 1 = мгновенно, выше = плавнее
+    ShowFOV = true,
+    NoRecoilSpread = false,
+}
+
+local function makeDraggable(frame, handle)
+    handle = handle or frame
+    local dragging = false
+    local dragInput, dragStart, startPos
+
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    handle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+-- Очистка старого GUI при повторном запуске
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("SCP_Designer_Menu")
+if oldGui then oldGui:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "SCP_Designer_Menu"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = playerGui
+
+-- Плавающая дизайнерская кнопка открытия/закрытия
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Name = "ToggleBtn"
+ToggleBtn.Size = UDim2.fromOffset(146, 46)
+ToggleBtn.Position = UDim2.fromOffset(22, 110)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(16, 18, 26)
+ToggleBtn.BorderSizePixel = 0
+ToggleBtn.Font = Enum.Font.GothamBlack
+ToggleBtn.TextSize = 14
+ToggleBtn.TextColor3 = Color3.fromRGB(90, 235, 175)
+ToggleBtn.Text = "SCP MENU  ●"
+ToggleBtn.Parent = ScreenGui
+Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 12)
+
+local toggleStroke = Instance.new("UIStroke")
+toggleStroke.Color = Color3.fromRGB(70, 165, 255)
+toggleStroke.Thickness = 1.6
+toggleStroke.Transparency = 0.25
+toggleStroke.Parent = ToggleBtn
+
+makeDraggable(ToggleBtn, ToggleBtn)
+
+-- Большое дизайнерское окно мод-меню
+local Main = Instance.new("Frame")
+Main.Name = "MainWindow"
+Main.Size = UDim2.fromOffset(540, 345)
+Main.Position = UDim2.fromOffset(22, 168)
+Main.BackgroundColor3 = Color3.fromRGB(13, 15, 22)
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.Parent = ScreenGui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 16)
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(58, 86, 138)
+mainStroke.Thickness = 1.8
+mainStroke.Transparency = 0.15
+mainStroke.Parent = Main
+
+local mainGrad = Instance.new("UIGradient")
+mainGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 22, 34)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(11, 13, 19)),
+})
+mainGrad.Rotation = 135
+mainGrad.Parent = Main
+
+-- Шапка
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, 0, 0, 52)
+Header.BackgroundColor3 = Color3.fromRGB(20, 24, 37)
+Header.BorderSizePixel = 0
+Header.Parent = Main
+Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 16)
+
+local HeaderFix = Instance.new("Frame")
+HeaderFix.Size = UDim2.new(1, 0, 0, 16)
+HeaderFix.Position = UDim2.new(0, 0, 1, -16)
+HeaderFix.BackgroundColor3 = Color3.fromRGB(20, 24, 37)
+HeaderFix.BorderSizePixel = 0
+HeaderFix.Parent = Header
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -130, 1, 0)
+Title.Position = UDim2.fromOffset(18, 0)
+Title.BackgroundTransparency = 1
+Title.Font = Enum.Font.GothamBlack
+Title.TextSize = 17
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.TextColor3 = Color3.fromRGB(240, 246, 255)
+Title.Text = "BLOOD / SCP  //  MOD MENU"
+Title.Parent = Header
+
+local Badge = Instance.new("TextLabel")
+Badge.Size = UDim2.fromOffset(92, 26)
+Badge.Position = UDim2.new(1, -108, 0.5, -13)
+Badge.BackgroundColor3 = Color3.fromRGB(36, 58, 98)
+Badge.Font = Enum.Font.GothamBold
+Badge.TextSize = 11
+Badge.TextColor3 = Color3.fromRGB(140, 215, 255)
+Badge.Text = "AIM + 2D"
+Badge.Parent = Header
+Instance.new("UICorner", Badge).CornerRadius = UDim.new(0, 8)
+
+makeDraggable(Main, Header)
+
+-- Левая панель разделов
+local Sidebar = Instance.new("Frame")
+Sidebar.Size = UDim2.fromOffset(152, 345 - 52)
+Sidebar.Position = UDim2.fromOffset(0, 52)
+Sidebar.BackgroundColor3 = Color3.fromRGB(16, 19, 29)
+Sidebar.BorderSizePixel = 0
+Sidebar.Parent = Main
+
+local SidePad = Instance.new("UIPadding")
+SidePad.PaddingTop = UDim.new(0, 14)
+SidePad.PaddingLeft = UDim.new(0, 12)
+SidePad.PaddingRight = UDim.new(0, 12)
+SidePad.Parent = Sidebar
+
+local SideLayout = Instance.new("UIListLayout")
+SideLayout.Padding = UDim.new(0, 8)
+SideLayout.Parent = Sidebar
+
+local Divider = Instance.new("Frame")
+Divider.Size = UDim2.new(0, 1, 1, -52)
+Divider.Position = UDim2.fromOffset(152, 52)
+Divider.BackgroundColor3 = Color3.fromRGB(36, 45, 66)
+Divider.BorderSizePixel = 0
+Divider.Parent = Main
+
+-- Правая область контента
+local Content = Instance.new("ScrollingFrame")
+Content.Size = UDim2.new(1, -166, 1, -66)
+Content.Position = UDim2.fromOffset(160, 59)
+Content.BackgroundTransparency = 1
+Content.BorderSizePixel = 0
+Content.ScrollBarThickness = 4
+Content.CanvasSize = UDim2.fromOffset(0, 0)
+Content.Parent = Main
+
+local function createTabButton(name, text)
+    local btn = Instance.new("TextButton")
+    btn.Name = name
+    btn.Size = UDim2.new(1, 0, 0, 42)
+    btn.BackgroundColor3 = Color3.fromRGB(24, 29, 44)
+    btn.BorderSizePixel = 0
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 13
+    btn.TextColor3 = Color3.fromRGB(185, 198, 224)
+    btn.Text = text
+    btn.Parent = Sidebar
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
+    return btn
+end
+
+local tabAimBtn = createTabButton("TabAim", "Аимбот")
+local tabScpBtn = createTabButton("TabSCP", "Раздел: SCP")
+local tabVisBtn = createTabButton("TabVis", "Визуал")
+local tabInfBtn = createTabButton("TabInf", "Статус")
+
+local function makePage(name)
+    local p = Instance.new("Frame")
+    p.Name = name
+    p.Size = UDim2.new(1, -8, 0, 0)
+    p.AutomaticSize = Enum.AutomaticSize.Y
+    p.BackgroundTransparency = 1
+    p.Visible = false
+    p.Parent = Content
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 10)
+    layout.Parent = p
+    return p
+end
+
+local pageAim = makePage("PageAim")
+local pageSCP = makePage("PageSCP")
+local pageVis = makePage("PageVis")
+local pageInf = makePage("PageInf")
+
+local function makeCardToggle(parent, title, subtitle, initial, onToggle)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Color3.fromRGB(22, 26, 39)
+    card.BorderSizePixel = 0
+    card.Parent = parent
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -116, 0, 22)
+    lbl.Position = UDim2.fromOffset(14, 9)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 14
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = Color3.fromRGB(238, 244, 255)
+    lbl.Text = title
+    lbl.Parent = card
+
+    local sub = Instance.new("TextLabel")
+    sub.Size = UDim2.new(1, -116, 0, 18)
+    sub.Position = UDim2.fromOffset(14, 33)
+    sub.BackgroundTransparency = 1
+    sub.Font = Enum.Font.Gotham
+    sub.TextSize = 12
+    sub.TextXAlignment = Enum.TextXAlignment.Left
+    sub.TextColor3 = Color3.fromRGB(145, 160, 190)
+    sub.Text = subtitle
+    sub.Parent = card
+
+    local state = initial
+    local sw = Instance.new("TextButton")
+    sw.Size = UDim2.fromOffset(84, 34)
+    sw.Position = UDim2.new(1, -98, 0.5, -17)
+    sw.BorderSizePixel = 0
+    sw.Font = Enum.Font.GothamBlack
+    sw.TextSize = 12
+    sw.TextColor3 = Color3.fromRGB(255, 255, 255)
+    sw.Parent = card
+    Instance.new("UICorner", sw).CornerRadius = UDim.new(0, 10)
+
+    local function refresh()
+        sw.Text = state and "ВКЛ" or "ВЫКЛ"
+        sw.BackgroundColor3 = state and Color3.fromRGB(34, 145, 96) or Color3.fromRGB(68, 36, 46)
+    end
+    refresh()
+
+    sw.MouseButton1Click:Connect(function()
+        state = not state
+        refresh()
+        onToggle(state)
+    end)
+    return sw
+end
+
+local function makeSlider(parent, title, minVal, maxVal, initial, onChange)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.BackgroundColor3 = Color3.fromRGB(22, 26, 39)
+    card.BorderSizePixel = 0
+    card.Parent = parent
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+
+    local valLabel = Instance.new("TextLabel")
+    valLabel.Size = UDim2.new(1, -28, 0, 22)
+    valLabel.Position = UDim2.fromOffset(14, 7)
+    valLabel.BackgroundTransparency = 1
+    valLabel.Font = Enum.Font.GothamBold
+    valLabel.TextSize = 13
+    valLabel.TextXAlignment = Enum.TextXAlignment.Left
+    valLabel.TextColor3 = Color3.fromRGB(238, 244, 255)
+    valLabel.Text = string.format("%s: %d", title, initial)
+    valLabel.Parent = card
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, -28, 0, 12)
+    track.Position = UDim2.fromOffset(14, 37)
+    track.BackgroundColor3 = Color3.fromRGB(36, 44, 64)
+    track.BorderSizePixel = 0
+    track.Parent = card
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local frac = math.clamp((initial - minVal) / (maxVal - minVal), 0, 1)
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(frac, 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(70, 165, 255)
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local dragging = false
+    local function setFromX(x)
+        local rel = math.clamp((x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
+        fill.Size = UDim2.new(rel, 0, 1, 0)
+        local v = math.floor(minVal + (maxVal - minVal) * rel + 0.5)
+        valLabel.Text = string.format("%s: %d", title, v)
+        onChange(v)
+    end
+
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            setFromX(input.Position.X)
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            setFromX(input.Position.X)
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+-- Вкладка Аимбот
+makeCardToggle(pageAim, "Аимбот", "Наводка на врагов в круге FOV", CFG.AimEnabled, function(v) CFG.AimEnabled = v end)
+makeCardToggle(pageAim, "Круг FOV", "Отображать круг наводки на экране", CFG.ShowFOV, function(v) CFG.ShowFOV = v end)
+
+-- Переключатель Голова / Тело
+local hitboxCard = Instance.new("Frame")
+hitboxCard.Size = UDim2.new(1, 0, 0, 62)
+hitboxCard.BackgroundColor3 = Color3.fromRGB(22, 26, 39)
+hitboxCard.BorderSizePixel = 0
+hitboxCard.Parent = pageAim
+Instance.new("UICorner", hitboxCard).CornerRadius = UDim.new(0, 12)
+
+local hbLbl = Instance.new("TextLabel")
+hbLbl.Size = UDim2.new(0.55, 0, 1, 0)
+hbLbl.Position = UDim2.fromOffset(14, 0)
+hbLbl.BackgroundTransparency = 1
+hbLbl.Font = Enum.Font.GothamBold
+hbLbl.TextSize = 14
+hbLbl.TextXAlignment = Enum.TextXAlignment.Left
+hbLbl.TextColor3 = Color3.fromRGB(238, 244, 255)
+hbLbl.Text = "Цель наводки"
+hbLbl.Parent = hitboxCard
+
+local headBtn = Instance.new("TextButton")
+headBtn.Size = UDim2.fromOffset(82, 34)
+headBtn.Position = UDim2.new(1, -180, 0.5, -17)
+headBtn.BackgroundColor3 = Color3.fromRGB(48, 92, 168)
+headBtn.BorderSizePixel = 0
+headBtn.Font = Enum.Font.GothamBlack
+headBtn.TextSize = 12
+headBtn.TextColor3 = Color3.new(1, 1, 1)
+headBtn.Text = "ГОЛОВА"
+headBtn.Parent = hitboxCard
+Instance.new("UICorner", headBtn).CornerRadius = UDim.new(0, 9)
+
+local bodyBtn = Instance.new("TextButton")
+bodyBtn.Size = UDim2.fromOffset(80, 34)
+bodyBtn.Position = UDim2.new(1, -92, 0.5, -17)
+bodyBtn.BackgroundColor3 = Color3.fromRGB(32, 38, 54)
+bodyBtn.BorderSizePixel = 0
+bodyBtn.Font = Enum.Font.GothamBlack
+bodyBtn.TextSize = 12
+bodyBtn.TextColor3 = Color3.fromRGB(210, 220, 238)
+bodyBtn.Text = "ТЕЛО"
+bodyBtn.Parent = hitboxCard
+Instance.new("UICorner", bodyBtn).CornerRadius = UDim.new(0, 9)
+
+local function syncHitboxUI()
+    if CFG.AimHitbox == "Head" then
+        headBtn.BackgroundColor3 = Color3.fromRGB(48, 92, 168)
+        bodyBtn.BackgroundColor3 = Color3.fromRGB(32, 38, 54)
+    else
+        headBtn.BackgroundColor3 = Color3.fromRGB(32, 38, 54)
+        bodyBtn.BackgroundColor3 = Color3.fromRGB(48, 92, 168)
+    end
+end
+headBtn.MouseButton1Click:Connect(function() CFG.AimHitbox = "Head"; syncHitboxUI() end)
+bodyBtn.MouseButton1Click:Connect(function() CFG.AimHitbox = "Body"; syncHitboxUI() end)
+
+makeSlider(pageAim, "Радиус круга (FOV)", 40, 360, CFG.AimFOV, function(v) CFG.AimFOV = v end)
+makeSlider(pageAim, "Плавность (1=резко)", 1, 12, CFG.AimSmooth, function(v) CFG.AimSmooth = v end)
+
+makeCardToggle(
+    pageAim,
+    "Без отдачи и разброса",
+    "Компенсация камеры/разброса (если поддерживает игра)",
+    CFG.NoRecoilSpread,
+    function(v) CFG.NoRecoilSpread = v end
+)
+
+-- Раздел SCP
+makeCardToggle(pageSCP, "SCP Box 2D", "2D-рамка точно на игроке (на всю карту)", CFG.Box2D, function(v) CFG.Box2D = v end)
+
+-- Раздел Визуал
+makeCardToggle(pageVis, "Контур рамки", "Чёрная обводка для читаемости Box 2D", CFG.BoxOutline, function(v) CFG.BoxOutline = v end)
+makeCardToggle(pageVis, "Союзники", "Показывать рамку на своей команде", CFG.ShowTeam, function(v) CFG.ShowTeam = v end)
+
+-- Раздел Статус
+local infoCard = Instance.new("Frame")
+infoCard.Size = UDim2.new(1, 0, 0, 120)
+infoCard.BackgroundColor3 = Color3.fromRGB(22, 26, 39)
+infoCard.BorderSizePixel = 0
+infoCard.Parent = pageInf
+Instance.new("UICorner", infoCard).CornerRadius = UDim.new(0, 12)
+
+local infoLbl = Instance.new("TextLabel")
+infoLbl.Size = UDim2.new(1, -24, 1, -20)
+infoLbl.Position = UDim2.fromOffset(12, 10)
+infoLbl.BackgroundTransparency = 1
+infoLbl.Font = Enum.Font.Gotham
+infoLbl.TextSize = 13
+infoLbl.TextXAlignment = Enum.TextXAlignment.Left
+infoLbl.TextYAlignment = Enum.TextYAlignment.Top
+infoLbl.TextColor3 = Color3.fromRGB(190, 205, 232)
+infoLbl.Text = "Аимбот: круг FOV + ползунок + Голова/Тело\nАнти-отдача/разброс: клиентская компенсация\nПеретаскивание: за шапку или кнопку"
+infoLbl.Parent = infoCard
+
+local pages = { AIM = pageAim, SCP = pageSCP, VISUAL = pageVis, INFO = pageInf }
+local tabBtns = { AIM = tabAimBtn, SCP = tabScpBtn, VISUAL = tabVisBtn, INFO = tabInfBtn }
+
+local function setTab(tab)
+    CFG.ActiveTab = tab
+    for k, p in pairs(pages) do
+        p.Visible = (k == tab)
+    end
+    for k, b in pairs(tabBtns) do
+        b.BackgroundColor3 = (k == tab) and Color3.fromRGB(48, 92, 168) or Color3.fromRGB(24, 29, 44)
+    end
+    task.defer(function()
+        local activePage = pages[tab]
+        local layout = activePage and activePage:FindFirstChildOfClass("UIListLayout")
+        if layout then
+            Content.CanvasSize = UDim2.fromOffset(0, layout.AbsoluteContentSize.Y + 12)
+        end
+    end)
+end
+setTab("AIM")
+
+for k, b in pairs(tabBtns) do
+    b.MouseButton1Click:Connect(function() setTab(k) end)
+end
+
+local function setMenuOpen(open)
+    CFG.MenuOpen = open
+    Main.Visible = open
+    ToggleBtn.Text = open and "SCP MENU  ●" or "SCP MENU  ○"
+    ToggleBtn.TextColor3 = open and Color3.fromRGB(90, 235, 175) or Color3.fromRGB(170, 182, 205)
+end
+ToggleBtn.MouseButton1Click:Connect(function() setMenuOpen(not CFG.MenuOpen) end)
+
+-- Круг FOV (Drawing с фолбэком на GUI)
+local hasDrawing = (type(Drawing) == "table" and type(Drawing.new) == "function")
+local fovCircleDraw = nil
+if hasDrawing then
+    pcall(function()
+        fovCircleDraw = Drawing.new("Circle")
+        fovCircleDraw.Visible = false
+        fovCircleDraw.Filled = false
+        fovCircleDraw.Thickness = 1.6
+        fovCircleDraw.NumSides = 64
+        fovCircleDraw.Color = Color3.fromRGB(120, 210, 255)
+    end)
+end
+
+local fovGui = Instance.new("Frame")
+fovGui.AnchorPoint = Vector2.new(0.5, 0.5)
+fovGui.BackgroundTransparency = 1
+fovGui.Visible = false
+fovGui.Parent = ScreenGui
+Instance.new("UICorner", fovGui).CornerRadius = UDim.new(1, 0)
+local fovStroke = Instance.new("UIStroke")
+fovStroke.Thickness = 1.6
+fovStroke.Color = Color3.fromRGB(120, 210, 255)
+fovStroke.Parent = fovGui
+
+-- Drawing SCP Box 2D
+local Boxes = {}
+local function createBoxPair()
+    if not hasDrawing then return nil end
+    local ok, pair = pcall(function()
+        local outline = Drawing.new("Square")
+        outline.Visible = false; outline.Filled = false; outline.Thickness = CFG.BoxThickness + 2; outline.Color = Color3.new(0, 0, 0)
+        local box = Drawing.new("Square")
+        box.Visible = false; box.Filled = false; box.Thickness = CFG.BoxThickness; box.Color = CFG.EnemyColor
+        return { box = box, outline = outline }
+    end)
+    return ok and pair or nil
+end
+
+local function hidePair(pair)
+    if not pair then return end
+    pcall(function()
+        pair.box.Visible = false
+        pair.outline.Visible = false
+    end)
+end
+
+local function getPair(player)
+    if not Boxes[player] then Boxes[player] = createBoxPair() end
+    return Boxes[player]
+end
+
+Players.PlayerRemoving:Connect(function(player)
+    local pair = Boxes[player]
+    if pair then
+        hidePair(pair)
+        pcall(function() pair.box:Remove(); pair.outline:Remove() end)
+        Boxes[player] = nil
+    end
+end)
+
+local function getTargetPart(char)
+    if not char then return nil end
+    if CFG.AimHitbox == "Head" then
+        return char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    end
+    return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+end
+
+local function getClosestTarget(cam, center)
+    local bestPart = nil
+    local bestDist = CFG.AimFOV
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local sameTeam = (LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team)
+            if CFG.ShowTeam or not sameTeam then
+                local char = player.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local part = (hum and hum.Health > 0) and getTargetPart(char) or nil
+                if part then
+                    local vp, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen and vp.Z > 0 then
+                        local d = (Vector2.new(vp.X, vp.Y) - center).Magnitude
+                        if d <= bestDist then
+                            bestDist = d
+                            bestPart = part
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestPart
+end
+
+local lastCamLook = nil
+
+RunService.RenderStepped:Connect(function()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+
+    local inset = GuiService:GetGuiInset()
+    local vpSize = cam.ViewportSize
+    local center = Vector2.new(vpSize.X * 0.5, vpSize.Y * 0.5)
+
+    -- Круг FOV
+    local showFov = CFG.AimEnabled and CFG.ShowFOV
+    if fovCircleDraw then
+        pcall(function()
+            fovCircleDraw.Position = center + inset
+            fovCircleDraw.Radius = CFG.AimFOV
+            fovCircleDraw.Visible = showFov
+        end)
+        fovGui.Visible = false
+    else
+        fovGui.Position = UDim2.fromOffset(center.X, center.Y)
+        fovGui.Size = UDim2.fromOffset(CFG.AimFOV * 2, CFG.AimFOV * 2)
+        fovGui.Visible = showFov
+    end
+
+    -- Box 2D
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local pair = getPair(player)
+            local char = player.Character
+            local hrp = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local sameTeam = (LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team)
+            local ok = CFG.Box2D and hrp and hum and hum.Health > 0 and (CFG.ShowTeam or not sameTeam)
+
+            if ok and pair then
+                local topPos, topOn = cam:WorldToViewportPoint(hrp.Position + Vector3.new(0, 2.6, 0))
+                local botPos, botOn = cam:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3.0, 0))
+                if (topOn or botOn) and topPos.Z > 0 and botPos.Z > 0 then
+                    local h = math.max(12, math.abs(botPos.Y - topPos.Y))
+                    local w = h * 0.55
+                    local cx = ((topPos.X + botPos.X) * 0.5) + inset.X
+                    local topY = math.min(topPos.Y, botPos.Y) + inset.Y
+                    local pos = Vector2.new(cx - w * 0.5, topY)
+                    local size = Vector2.new(w, h)
+                    local col = sameTeam and CFG.TeamColor or CFG.EnemyColor
+
+                    pcall(function()
+                        pair.box.Size = size
+                        pair.box.Position = pos
+                        pair.box.Thickness = CFG.BoxThickness
+                        pair.box.Color = col
+                        pair.box.Visible = true
+
+                        if CFG.BoxOutline then
+                            pair.outline.Size = size
+                            pair.outline.Position = pos
+                            pair.outline.Thickness = CFG.BoxThickness + 2
+                            pair.outline.Visible = true
+                        else
+                            pair.outline.Visible = false
+                        end
+                    end)
+                else
+                    hidePair(pair)
+                end
+            else
+                hidePair(pair)
+            end
+        end
+    end
+
+    -- Аимбот + базовая компенсация отдачи камеры
+    if CFG.AimEnabled then
+        local target = getClosestTarget(cam, center)
+        if target then
+            local desired = CFrame.lookAt(cam.CFrame.Position, target.Position)
+            local smooth = math.max(1, CFG.AimSmooth)
+            if smooth <= 1 then
+                cam.CFrame = desired
+            else
+                cam.CFrame = cam.CFrame:Lerp(desired, math.clamp(1 / smooth, 0.05, 1))
+            end
+            lastCamLook = cam.CFrame.LookVector
+        elseif CFG.NoRecoilSpread and lastCamLook then
+            local curLook = cam.CFrame.LookVector
+            local dot = math.clamp(lastCamLook:Dot(curLook), -1, 1)
+            if dot < 0.9995 then
+                local recovered = CFrame.lookAt(cam.CFrame.Position, cam.CFrame.Position + lastCamLook)
+                cam.CFrame = cam.CFrame:Lerp(recovered, 0.35)
+            end
+            lastCamLook = cam.CFrame.LookVector
+        end
+    else
+        lastCamLook = nil
+    end
+end)
