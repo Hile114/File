@@ -1,0 +1,365 @@
+-- BLOOD ZONE // ESP v3.3 (Compact Top Bar + Clean Players-Only Box ESP)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+
+local CFG = {
+    Enabled = true,
+    Expanded = false,
+    EnemyOnly = true,
+    Outline = true,
+    MaxDist = 320,
+    MaxBoxPx = 190,
+    MinBoxPx = 14,
+    Thickness = 1.8,
+    EnemyColor = Color3.fromRGB(255, 72, 82),
+    TeamColor = Color3.fromRGB(70, 225, 145),
+}
+
+local function dragify(frame, handle)
+    handle = handle or frame
+    local dragging = false
+    local dragInput, dragStart, startPos
+
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    handle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("BZ_TopBar_ESP")
+if oldGui then oldGui:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "BZ_TopBar_ESP"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = playerGui
+
+-- Компактная плавающая кнопка, если меню закрыто (X)
+local ReopenBtn = Instance.new("TextButton")
+ReopenBtn.Size = UDim2.fromOffset(116, 34)
+ReopenBtn.Position = UDim2.fromOffset(195, 10)
+ReopenBtn.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
+ReopenBtn.BorderSizePixel = 0
+ReopenBtn.Font = Enum.Font.GothamBold
+ReopenBtn.TextSize = 12
+ReopenBtn.TextColor3 = Color3.fromRGB(235, 240, 248)
+ReopenBtn.Text = "●  ESP v3.3"
+ReopenBtn.Visible = false
+ReopenBtn.Parent = ScreenGui
+Instance.new("UICorner", ReopenBtn).CornerRadius = UDim.new(0, 8)
+
+local rStroke = Instance.new("UIStroke")
+rStroke.Color = Color3.fromRGB(48, 54, 66)
+rStroke.Thickness = 1
+rStroke.Parent = ReopenBtn
+dragify(ReopenBtn, ReopenBtn)
+
+-- Тонкая верхняя панель
+local Bar = Instance.new("Frame")
+Bar.Size = UDim2.fromOffset(560, 46)
+Bar.Position = UDim2.fromOffset(195, 10)
+Bar.BackgroundColor3 = Color3.fromRGB(12, 14, 18)
+Bar.BackgroundTransparency = 0.04
+Bar.BorderSizePixel = 0
+Bar.Active = true
+Bar.Parent = ScreenGui
+Instance.new("UICorner", Bar).CornerRadius = UDim.new(0, 10)
+
+local barStroke = Instance.new("UIStroke")
+barStroke.Color = Color3.fromRGB(42, 48, 60)
+barStroke.Thickness = 1.2
+barStroke.Parent = Bar
+dragify(Bar, Bar)
+
+local Dot = Instance.new("Frame")
+Dot.Size = UDim2.fromOffset(10, 10)
+Dot.Position = UDim2.fromOffset(16, 18)
+Dot.BackgroundColor3 = Color3.fromRGB(255, 145, 35)
+Dot.BorderSizePixel = 0
+Dot.Parent = Bar
+Instance.new("UICorner", Dot).CornerRadius = UDim.new(1, 0)
+
+local Brand = Instance.new("TextLabel")
+Brand.Size = UDim2.fromOffset(124, 46)
+Brand.Position = UDim2.fromOffset(34, 0)
+Brand.BackgroundTransparency = 1
+Brand.Font = Enum.Font.GothamBlack
+Brand.TextSize = 14
+Brand.TextXAlignment = Enum.TextXAlignment.Left
+Brand.TextColor3 = Color3.fromRGB(240, 244, 250)
+Brand.Text = "BLOOD ZONE"
+Brand.Parent = Bar
+
+local VerTag = Instance.new("TextLabel")
+VerTag.Size = UDim2.fromOffset(78, 28)
+VerTag.Position = UDim2.fromOffset(160, 9)
+VerTag.BackgroundColor3 = Color3.fromRGB(28, 32, 40)
+VerTag.Font = Enum.Font.GothamBold
+VerTag.TextSize = 12
+VerTag.TextColor3 = Color3.fromRGB(220, 226, 236)
+VerTag.Text = "ESP v3.3"
+VerTag.Parent = Bar
+Instance.new("UICorner", VerTag).CornerRadius = UDim.new(0, 6)
+
+local ModeBtn = Instance.new("TextButton")
+ModeBtn.Size = UDim2.fromOffset(124, 28)
+ModeBtn.Position = UDim2.fromOffset(248, 9)
+ModeBtn.BackgroundColor3 = Color3.fromRGB(24, 58, 36)
+ModeBtn.BorderSizePixel = 0
+ModeBtn.Font = Enum.Font.GothamBold
+ModeBtn.TextSize = 12
+ModeBtn.TextColor3 = Color3.fromRGB(130, 240, 165)
+ModeBtn.Text = "ENEMY ONLY"
+ModeBtn.Parent = Bar
+Instance.new("UICorner", ModeBtn).CornerRadius = UDim.new(0, 6)
+
+local modeStroke = Instance.new("UIStroke")
+modeStroke.Color = Color3.fromRGB(65, 145, 90)
+modeStroke.Thickness = 1
+modeStroke.Parent = ModeBtn
+
+local PlusBtn = Instance.new("TextButton")
+PlusBtn.Size = UDim2.fromOffset(44, 30)
+PlusBtn.Position = UDim2.new(1, -104, 0.5, -15)
+PlusBtn.BackgroundColor3 = Color3.fromRGB(24, 28, 36)
+PlusBtn.BorderSizePixel = 0
+PlusBtn.Font = Enum.Font.GothamBold
+PlusBtn.TextSize = 16
+PlusBtn.TextColor3 = Color3.fromRGB(220, 226, 236)
+PlusBtn.Text = "+"
+PlusBtn.Parent = Bar
+Instance.new("UICorner", PlusBtn).CornerRadius = UDim.new(0, 7)
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.fromOffset(44, 30)
+CloseBtn.Position = UDim2.new(1, -52, 0.5, -15)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(135, 34, 42)
+CloseBtn.BorderSizePixel = 0
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 14
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.Text = "X"
+CloseBtn.Parent = Bar
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 7)
+
+-- Мини-раскрытие по "+" (только Box ESP и обводка)
+local Drawer = Instance.new("Frame")
+Drawer.Size = UDim2.fromOffset(310, 44)
+Drawer.Position = UDim2.new(0, 0, 1, 6)
+Drawer.BackgroundColor3 = Color3.fromRGB(14, 16, 21)
+Drawer.BorderSizePixel = 0
+Drawer.Visible = false
+Drawer.Parent = Bar
+Instance.new("UICorner", Drawer).CornerRadius = UDim.new(0, 9)
+
+local dStroke = Instance.new("UIStroke")
+dStroke.Color = Color3.fromRGB(42, 48, 60)
+dStroke.Thickness = 1
+dStroke.Parent = Drawer
+
+local EspToggle = Instance.new("TextButton")
+EspToggle.Size = UDim2.fromOffset(142, 30)
+EspToggle.Position = UDim2.fromOffset(8, 7)
+EspToggle.BackgroundColor3 = Color3.fromRGB(32, 92, 58)
+EspToggle.BorderSizePixel = 0
+EspToggle.Font = Enum.Font.GothamBold
+EspToggle.TextSize = 12
+EspToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+EspToggle.Text = "BOX ESP: ON"
+EspToggle.Parent = Drawer
+Instance.new("UICorner", EspToggle).CornerRadius = UDim.new(0, 6)
+
+local OutlineToggle = Instance.new("TextButton")
+OutlineToggle.Size = UDim2.fromOffset(144, 30)
+OutlineToggle.Position = UDim2.fromOffset(158, 7)
+OutlineToggle.BackgroundColor3 = Color3.fromRGB(32, 38, 52)
+OutlineToggle.BorderSizePixel = 0
+OutlineToggle.Font = Enum.Font.GothamBold
+OutlineToggle.TextSize = 12
+OutlineToggle.TextColor3 = Color3.fromRGB(220, 228, 240)
+OutlineToggle.Text = "ОБВОДКА: ON"
+OutlineToggle.Parent = Drawer
+Instance.new("UICorner", OutlineToggle).CornerRadius = UDim.new(0, 6)
+
+ModeBtn.MouseButton1Click:Connect(function()
+    CFG.EnemyOnly = not CFG.EnemyOnly
+    if CFG.EnemyOnly then
+        ModeBtn.Text = "ENEMY ONLY"
+        ModeBtn.BackgroundColor3 = Color3.fromRGB(24, 58, 36)
+        ModeBtn.TextColor3 = Color3.fromRGB(130, 240, 165)
+    else
+        ModeBtn.Text = "ALL TEAMS"
+        ModeBtn.BackgroundColor3 = Color3.fromRGB(36, 48, 72)
+        ModeBtn.TextColor3 = Color3.fromRGB(165, 205, 255)
+    end
+end)
+
+PlusBtn.MouseButton1Click:Connect(function()
+    CFG.Expanded = not CFG.Expanded
+    Drawer.Visible = CFG.Expanded
+    PlusBtn.Text = CFG.Expanded and "-" or "+"
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    CFG.Expanded = false
+    Drawer.Visible = false
+    PlusBtn.Text = "+"
+    Bar.Visible = false
+    ReopenBtn.Position = Bar.Position
+    ReopenBtn.Visible = true
+end)
+
+ReopenBtn.MouseButton1Click:Connect(function()
+    ReopenBtn.Visible = false
+    Bar.Position = ReopenBtn.Position
+    Bar.Visible = true
+end)
+
+EspToggle.MouseButton1Click:Connect(function()
+    CFG.Enabled = not CFG.Enabled
+    EspToggle.Text = CFG.Enabled and "BOX ESP: ON" or "BOX ESP: OFF"
+    EspToggle.BackgroundColor3 = CFG.Enabled and Color3.fromRGB(32, 92, 58) or Color3.fromRGB(95, 34, 42)
+    Dot.BackgroundColor3 = CFG.Enabled and Color3.fromRGB(255, 145, 35) or Color3.fromRGB(110, 115, 125)
+end)
+
+OutlineToggle.MouseButton1Click:Connect(function()
+    CFG.Outline = not CFG.Outline
+    OutlineToggle.Text = CFG.Outline and "ОБВОДКА: ON" or "ОБВОДКА: OFF"
+end)
+
+-- GUI Box ESP (работает в любом мобильном экзекуторе без багов Drawing)
+local Pool = {}
+
+local function getBox(plr)
+    if Pool[plr] then return Pool[plr] end
+
+    local outlineFrame = Instance.new("Frame")
+    outlineFrame.Name = "BZ_Out"
+    outlineFrame.BackgroundTransparency = 1
+    outlineFrame.BorderSizePixel = 0
+    outlineFrame.Visible = false
+    outlineFrame.Parent = ScreenGui
+
+    local outStroke = Instance.new("UIStroke")
+    outStroke.Color = Color3.new(0, 0, 0)
+    outStroke.Thickness = CFG.Thickness + 2
+    outStroke.Parent = outlineFrame
+
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Name = "BZ_Box"
+    mainFrame.BackgroundTransparency = 1
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Visible = false
+    mainFrame.Parent = ScreenGui
+
+    local mainStroke = Instance.new("UIStroke")
+    mainStroke.Color = CFG.EnemyColor
+    mainStroke.Thickness = CFG.Thickness
+    mainStroke.Parent = mainFrame
+
+    local entry = {
+        frame = mainFrame,
+        stroke = mainStroke,
+        outline = outlineFrame,
+        outStroke = outStroke,
+    }
+    Pool[plr] = entry
+    return entry
+end
+
+local function hideBox(entry)
+    entry.frame.Visible = false
+    entry.outline.Visible = false
+end
+
+local function removeBox(plr)
+    local entry = Pool[plr]
+    if entry then
+        entry.frame:Destroy()
+        entry.outline:Destroy()
+        Pool[plr] = nil
+    end
+end
+
+Players.PlayerRemoving:Connect(removeBox)
+
+RunService.RenderStepped:Connect(function()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local entry = getBox(plr)
+            local char = plr.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local hrp = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("Head"))
+
+            local sameTeam = (LocalPlayer.Team ~= nil and plr.Team ~= nil and plr.Team == LocalPlayer.Team)
+            local skipTeam = CFG.EnemyOnly and sameTeam
+
+            if CFG.Enabled and hrp and hum and hum.Health > 0 and not skipTeam then
+                local dist = (hrp.Position - cam.CFrame.Position).Magnitude
+                if dist > 2 and dist <= CFG.MaxDist then
+                    local vp, onScreen = cam:WorldToViewportPoint(hrp.Position)
+                    if onScreen and vp.Z > 0 then
+                        local side = math.clamp(1900 / math.max(dist, 6), CFG.MinBoxPx, CFG.MaxBoxPx)
+                        local x = vp.X - side * 0.5
+                        local y = vp.Y - side * 0.5
+                        local col = sameTeam and CFG.TeamColor or CFG.EnemyColor
+
+                        entry.frame.Position = UDim2.fromOffset(x, y)
+                        entry.frame.Size = UDim2.fromOffset(side, side)
+                        entry.stroke.Color = col
+                        entry.stroke.Thickness = CFG.Thickness
+                        entry.frame.Visible = true
+
+                        if CFG.Outline then
+                            entry.outline.Position = UDim2.fromOffset(x, y)
+                            entry.outline.Size = UDim2.fromOffset(side, side)
+                            entry.outStroke.Thickness = CFG.Thickness + 2
+                            entry.outline.Visible = true
+                        else
+                            entry.outline.Visible = false
+                        end
+                    else
+                        hideBox(entry)
+                    end
+                else
+                    hideBox(entry)
+                end
+            else
+                hideBox(entry)
+            end
+        end
+    end
+end)
