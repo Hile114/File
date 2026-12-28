@@ -1,0 +1,460 @@
+-- SCP MOD MENU (Roblox Luau)
+-- Дизайнерское большое мод-меню с открытием/закрытием, разделами и исправленным SCP Box 2D (точно на игроке, на всю карту)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local Camera = workspace.CurrentCamera
+local LocalPlayer = Players.LocalPlayer
+
+local CFG = {
+    MenuOpen = true,
+    ActiveTab = "SCP", -- "SCP" | "VISUAL" | "INFO"
+    Box2D = true,
+    BoxOutline = true,
+    ShowTeam = false,
+    BoxThickness = 2,
+    MaxDist = math.huge, -- на всю карту
+    EnemyColor = Color3.fromRGB(255, 68, 88),
+    TeamColor = Color3.fromRGB(64, 224, 152),
+}
+
+local function makeDraggable(frame, handle)
+    handle = handle or frame
+    local dragging = false
+    local dragInput, dragStart, startPos
+
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    handle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+-- Очистка старого GUI при повторном запуске
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("SCP_Designer_Menu")
+if oldGui then oldGui:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "SCP_Designer_Menu"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = playerGui
+
+-- Плавающая дизайнерская кнопка открытия/закрытия
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Name = "ToggleBtn"
+ToggleBtn.Size = UDim2.fromOffset(146, 46)
+ToggleBtn.Position = UDim2.fromOffset(22, 110)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(16, 18, 26)
+ToggleBtn.BorderSizePixel = 0
+ToggleBtn.Font = Enum.Font.GothamBlack
+ToggleBtn.TextSize = 14
+ToggleBtn.TextColor3 = Color3.fromRGB(90, 235, 175)
+ToggleBtn.Text = "SCP MENU  ●"
+ToggleBtn.Parent = ScreenGui
+Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 12)
+
+local toggleStroke = Instance.new("UIStroke")
+toggleStroke.Color = Color3.fromRGB(70, 165, 255)
+toggleStroke.Thickness = 1.6
+toggleStroke.Transparency = 0.25
+toggleStroke.Parent = ToggleBtn
+
+makeDraggable(ToggleBtn, ToggleBtn)
+
+-- Большое дизайнерское окно мод-меню
+local Main = Instance.new("Frame")
+Main.Name = "MainWindow"
+Main.Size = UDim2.fromOffset(520, 330)
+Main.Position = UDim2.fromOffset(22, 168)
+Main.BackgroundColor3 = Color3.fromRGB(13, 15, 22)
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.Parent = ScreenGui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 16)
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(58, 86, 138)
+mainStroke.Thickness = 1.8
+mainStroke.Transparency = 0.15
+mainStroke.Parent = Main
+
+local mainGrad = Instance.new("UIGradient")
+mainGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 22, 34)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(11, 13, 19)),
+})
+mainGrad.Rotation = 135
+mainGrad.Parent = Main
+
+-- Шапка
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, 0, 0, 52)
+Header.BackgroundColor3 = Color3.fromRGB(20, 24, 37)
+Header.BorderSizePixel = 0
+Header.Parent = Main
+Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 16)
+
+local HeaderFix = Instance.new("Frame")
+HeaderFix.Size = UDim2.new(1, 0, 0, 16)
+HeaderFix.Position = UDim2.new(0, 0, 1, -16)
+HeaderFix.BackgroundColor3 = Color3.fromRGB(20, 24, 37)
+HeaderFix.BorderSizePixel = 0
+HeaderFix.Parent = Header
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -130, 1, 0)
+Title.Position = UDim2.fromOffset(18, 0)
+Title.BackgroundTransparency = 1
+Title.Font = Enum.Font.GothamBlack
+Title.TextSize = 17
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.TextColor3 = Color3.fromRGB(240, 246, 255)
+Title.Text = "SCP FOUNDATION  //  MOD MENU"
+Title.Parent = Header
+
+local Badge = Instance.new("TextLabel")
+Badge.Size = UDim2.fromOffset(86, 26)
+Badge.Position = UDim2.new(1, -102, 0.5, -13)
+Badge.BackgroundColor3 = Color3.fromRGB(36, 58, 98)
+Badge.Font = Enum.Font.GothamBold
+Badge.TextSize = 11
+Badge.TextColor3 = Color3.fromRGB(140, 215, 255)
+Badge.Text = "BOX 2D"
+Badge.Parent = Header
+Instance.new("UICorner", Badge).CornerRadius = UDim.new(0, 8)
+
+makeDraggable(Main, Header)
+
+-- Левая панель разделов
+local Sidebar = Instance.new("Frame")
+Sidebar.Size = UDim2.fromOffset(152, 330 - 52)
+Sidebar.Position = UDim2.fromOffset(0, 52)
+Sidebar.BackgroundColor3 = Color3.fromRGB(16, 19, 29)
+Sidebar.BorderSizePixel = 0
+Sidebar.Parent = Main
+
+local SidePad = Instance.new("UIPadding")
+SidePad.PaddingTop = UDim.new(0, 14)
+SidePad.PaddingLeft = UDim.new(0, 12)
+SidePad.PaddingRight = UDim.new(0, 12)
+SidePad.Parent = Sidebar
+
+local SideLayout = Instance.new("UIListLayout")
+SideLayout.Padding = UDim.new(0, 8)
+SideLayout.Parent = Sidebar
+
+local Divider = Instance.new("Frame")
+Divider.Size = UDim2.new(0, 1, 1, -52)
+Divider.Position = UDim2.fromOffset(152, 52)
+Divider.BackgroundColor3 = Color3.fromRGB(36, 45, 66)
+Divider.BorderSizePixel = 0
+Divider.Parent = Main
+
+-- Правая область контента
+local Content = Instance.new("Frame")
+Content.Size = UDim2.new(1, -166, 1, -66)
+Content.Position = UDim2.fromOffset(160, 59)
+Content.BackgroundTransparency = 1
+Content.Parent = Main
+
+local function createTabButton(name, text)
+    local btn = Instance.new("TextButton")
+    btn.Name = name
+    btn.Size = UDim2.new(1, 0, 0, 42)
+    btn.BackgroundColor3 = Color3.fromRGB(24, 29, 44)
+    btn.BorderSizePixel = 0
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 13
+    btn.TextColor3 = Color3.fromRGB(185, 198, 224)
+    btn.Text = text
+    btn.Parent = Sidebar
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
+    return btn
+end
+
+local tabScpBtn = createTabButton("TabSCP", "Раздел: SCP")
+local tabVisBtn = createTabButton("TabVis", "Визуал")
+local tabInfBtn = createTabButton("TabInf", "Статус")
+
+-- Контейнеры разделов
+local function makePage(name)
+    local p = Instance.new("Frame")
+    p.Name = name
+    p.Size = UDim2.fromScale(1, 1)
+    p.BackgroundTransparency = 1
+    p.Visible = false
+    p.Parent = Content
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 10)
+    layout.Parent = p
+    return p
+end
+
+local pageSCP = makePage("PageSCP")
+local pageVis = makePage("PageVis")
+local pageInf = makePage("PageInf")
+pageSCP.Visible = true
+
+local function makeCardToggle(parent, title, subtitle, initial, onToggle)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, 66)
+    card.BackgroundColor3 = Color3.fromRGB(22, 26, 39)
+    card.BorderSizePixel = 0
+    card.Parent = parent
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(45, 58, 86)
+    stroke.Thickness = 1
+    stroke.Transparency = 0.4
+    stroke.Parent = card
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -120, 0, 24)
+    lbl.Position = UDim2.fromOffset(14, 10)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 14
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = Color3.fromRGB(238, 244, 255)
+    lbl.Text = title
+    lbl.Parent = card
+
+    local sub = Instance.new("TextLabel")
+    sub.Size = UDim2.new(1, -120, 0, 20)
+    sub.Position = UDim2.fromOffset(14, 34)
+    sub.BackgroundTransparency = 1
+    sub.Font = Enum.Font.Gotham
+    sub.TextSize = 12
+    sub.TextXAlignment = Enum.TextXAlignment.Left
+    sub.TextColor3 = Color3.fromRGB(145, 160, 190)
+    sub.Text = subtitle
+    sub.Parent = card
+
+    local state = initial
+    local sw = Instance.new("TextButton")
+    sw.Size = UDim2.fromOffset(86, 36)
+    sw.Position = UDim2.new(1, -100, 0.5, -18)
+    sw.BorderSizePixel = 0
+    sw.Font = Enum.Font.GothamBlack
+    sw.TextSize = 12
+    sw.TextColor3 = Color3.fromRGB(255, 255, 255)
+    sw.Parent = card
+    Instance.new("UICorner", sw).CornerRadius = UDim.new(0, 10)
+
+    local function refresh()
+        sw.Text = state and "ВКЛ" or "ВЫКЛ"
+        sw.BackgroundColor3 = state and Color3.fromRGB(34, 145, 96) or Color3.fromRGB(68, 36, 46)
+    end
+    refresh()
+
+    sw.MouseButton1Click:Connect(function()
+        state = not state
+        refresh()
+        onToggle(state)
+    end)
+
+    return sw
+end
+
+-- Раздел SCP: единственная функция SCP Box 2D
+makeCardToggle(
+    pageSCP,
+    "SCP Box 2D",
+    "2D-рамка точно на игроке (на всю карту)",
+    CFG.Box2D,
+    function(v) CFG.Box2D = v end
+)
+
+-- Раздел Визуал: только настройки рамки
+makeCardToggle(
+    pageVis,
+    "Контур рамки",
+    "Чёрная обводка для читаемости Box 2D",
+    CFG.BoxOutline,
+    function(v) CFG.BoxOutline = v end
+)
+
+makeCardToggle(
+    pageVis,
+    "Союзники в Box 2D",
+    "Показывать рамку на своей команде",
+    CFG.ShowTeam,
+    function(v) CFG.ShowTeam = v end
+)
+
+-- Раздел Статус
+local infoCard = Instance.new("Frame")
+infoCard.Size = UDim2.new(1, 0, 0, 110)
+infoCard.BackgroundColor3 = Color3.fromRGB(22, 26, 39)
+infoCard.BorderSizePixel = 0
+infoCard.Parent = pageInf
+Instance.new("UICorner", infoCard).CornerRadius = UDim.new(0, 12)
+
+local infoLbl = Instance.new("TextLabel")
+infoLbl.Size = UDim2.new(1, -24, 1, -20)
+infoLbl.Position = UDim2.fromOffset(12, 10)
+infoLbl.BackgroundTransparency = 1
+infoLbl.Font = Enum.Font.Gotham
+infoLbl.TextSize = 13
+infoLbl.TextXAlignment = Enum.TextXAlignment.Left
+infoLbl.TextYAlignment = Enum.TextYAlignment.Top
+infoLbl.TextColor3 = Color3.fromRGB(190, 205, 232)
+infoLbl.Text = "Режим: SCP Box 2D (точно на игроке)\nПеретаскивание: за шапку или кнопку\nОткрытие/закрытие: кнопка SCP MENU"
+infoLbl.Parent = infoCard
+
+local function setTab(tab)
+    CFG.ActiveTab = tab
+    pageSCP.Visible = (tab == "SCP")
+    pageVis.Visible = (tab == "VISUAL")
+    pageInf.Visible = (tab == "INFO")
+
+    local activeCol = Color3.fromRGB(48, 92, 168)
+    local idleCol = Color3.fromRGB(24, 29, 44)
+
+    tabScpBtn.BackgroundColor3 = (tab == "SCP") and activeCol or idleCol
+    tabVisBtn.BackgroundColor3 = (tab == "VISUAL") and activeCol or idleCol
+    tabInfBtn.BackgroundColor3 = (tab == "INFO") and activeCol or idleCol
+end
+setTab("SCP")
+
+tabScpBtn.MouseButton1Click:Connect(function() setTab("SCP") end)
+tabVisBtn.MouseButton1Click:Connect(function() setTab("VISUAL") end)
+tabInfBtn.MouseButton1Click:Connect(function() setTab("INFO") end)
+
+local function setMenuOpen(open)
+    CFG.MenuOpen = open
+    Main.Visible = open
+    ToggleBtn.Text = open and "SCP MENU  ●" or "SCP MENU  ○"
+    ToggleBtn.TextColor3 = open and Color3.fromRGB(90, 235, 175) or Color3.fromRGB(170, 182, 205)
+end
+
+ToggleBtn.MouseButton1Click:Connect(function()
+    setMenuOpen(not CFG.MenuOpen)
+end)
+
+-- Drawing SCP Box 2D (исправлено смещение GuiInset и привязка к телу)
+local Boxes = {}
+
+local function createBoxPair()
+    local outline = Drawing.new("Square")
+    outline.Visible = false
+    outline.Filled = false
+    outline.Thickness = CFG.BoxThickness + 2
+    outline.Color = Color3.fromRGB(0, 0, 0)
+
+    local box = Drawing.new("Square")
+    box.Visible = false
+    box.Filled = false
+    box.Thickness = CFG.BoxThickness
+    box.Color = CFG.EnemyColor
+
+    return { box = box, outline = outline }
+end
+
+local function hidePair(pair)
+    pair.box.Visible = false
+    pair.outline.Visible = false
+end
+
+local function getPair(player)
+    if not Boxes[player] then
+        Boxes[player] = createBoxPair()
+    end
+    return Boxes[player]
+end
+
+Players.PlayerRemoving:Connect(function(player)
+    local pair = Boxes[player]
+    if pair then
+        pcall(function() pair.box:Remove() end)
+        pcall(function() pair.outline:Remove() end)
+        Boxes[player] = nil
+    end
+end)
+
+RunService.RenderStepped:Connect(function()
+    Camera = workspace.CurrentCamera
+    if not Camera then return end
+
+    local inset = GuiService:GetGuiInset()
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local pair = getPair(player)
+            local char = player.Character
+            local hrp = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+            local sameTeam = (LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team)
+            local ok = CFG.Box2D and hrp and hum and hum.Health > 0 and (CFG.ShowTeam or not sameTeam)
+
+            if ok then
+                -- Используем WorldToViewportPoint + точный учёт inset и реальной позиции тела
+                local topPos, topOn = Camera:WorldToViewportPoint(hrp.Position + Vector3.new(0, 2.6, 0))
+                local botPos, botOn = Camera:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3.0, 0))
+
+                if (topOn or botOn) and topPos.Z > 0 and botPos.Z > 0 then
+                    local h = math.max(12, math.abs(botPos.Y - topPos.Y))
+                    local w = h * 0.55
+                    local cx = ((topPos.X + botPos.X) * 0.5) + inset.X
+                    local topY = math.min(topPos.Y, botPos.Y) + inset.Y
+
+                    local pos = Vector2.new(cx - w * 0.5, topY)
+                    local size = Vector2.new(w, h)
+
+                    local col = sameTeam and CFG.TeamColor or CFG.EnemyColor
+                    pair.box.Size = size
+                    pair.box.Position = pos
+                    pair.box.Thickness = CFG.BoxThickness
+                    pair.box.Color = col
+                    pair.box.Visible = true
+
+                    if CFG.BoxOutline then
+                        pair.outline.Size = size
+                        pair.outline.Position = pos
+                        pair.outline.Thickness = CFG.BoxThickness + 2
+                        pair.outline.Visible = true
+                    else
+                        pair.outline.Visible = false
+                    end
+                else
+                    hidePair(pair)
+                end
+            else
+                hidePair(pair)
+            end
+        end
+    end
+end)
